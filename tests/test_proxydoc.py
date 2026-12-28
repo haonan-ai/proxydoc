@@ -1,0 +1,230 @@
+"""Comprehensive unit, adversarial, security-redaction, and E2E tests for proxydoc."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from proxydoc import __version__
+from proxydoc.cli import main
+from proxydoc.doctor import (
+    render_doctor_html,
+    render_doctor_markdown,
+    render_doctor_report,
+    run_diagnostics,
+)
+from proxydoc.fixer import (
+    apply_cleanup,
+    plan_dead_cleanup,
+    render_cleanup_diff,
+    render_shell_env_snippet,
+    restore_snapshot,
+)
+from proxydoc.models import ProxySnapshot, parse_proxy_endpoint, redact_proxy_url
+from proxydoc.probe import (
+    SystemProbe,
+    parse_apt_proxy_conf,
+    parse_cargo_proxy,
+    parse_condarc_proxies,
+    parse_curlrc_proxies,
+    parse_git_config_proxies,
+    parse_npmrc_proxies,
+    parse_shell_rc_proxies,
+    parse_systemd_docker_proxy,
+)
+
+
+class ProxyDocTests(unittest.TestCase):
+    def test_redaction_and_endpoint_parser(self) -> None:
+        red, has_c = redact_proxy_url("http://alice:Sup3rS3cret!@proxy.corp.local:8080")
+        self.assertTrue(has_c)
+        self.assertEqual(red, "http://alice:***@proxy.corp.local:8080")
+        self.assertNotIn("Sup3rS3cret!", red)
+
+        red2, has_c2 = redact_proxy_url("http://127.0.0.1:7897")
+        self.assertFalse(has_c2)
+        self.assertEqual(red2, "http://127.0.0.1:7897")
+
+        sch, host, port, has_sch = parse_proxy_endpoint("socks5h://127.0.0.1:10808")
+        self.assertEqual((sch, host, port, has_sch), ("socks5h", "127.0.0.1", 10808, True))
+
+        sch2, host2, port2, has_sch2 = parse_proxy_endpoint("127.0.0.1:7890")
+        self.assertEqual((sch2, host2, port2, has_sch2), ("", "127.0.0.1", 7890, False))
+
+    def test_all_config_parsers(self) -> None:
+        git_txt = '[user]\n\tname = dev\n[http]\n\tproxy = http://127.0.0.1:7890\n[http "https://github.com"]\n\tproxy = socks5://127.0.0.1:1080\n'
+        self.assertEqual(len(parse_git_config_proxies(git_txt)), 2)
+
+        rc_txt = '# comment\nexport http_proxy="http://127.0.0.1:7890"\nHTTPS_PROXY=http://127.0.0.1:7890\nexport http_proxy=$OLD\n'
+        self.assertEqual(len(parse_shell_rc_proxies(rc_txt)), 2)
+
+        self.assertEqual(
+            parse_npmrc_proxies("proxy=http://127.0.0.1:7890\nhttps-proxy=null\n"),
+            [("proxy", "http://127.0.0.1:7890")],
+        )
+        self.assertEqual(
+            parse_condarc_proxies("channels:\n  - defaults\nproxy_servers:\n  http: http://127.0.0.1:7890\n  https: http://127.0.0.1:7890\n"),
+            [("proxy_servers.http", "http://127.0.0.1:7890"), ("proxy_servers.https", "http://127.0.0.1:7890")],
+        )
+        self.assertEqual(
+            parse_apt_proxy_conf('Acquire::http::Proxy "http://127.0.0.1:7890";\nAcquire::https::Proxy "DIRECT";\n'),
+            [("Acquire::http::Proxy", "http://127.0.0.1:7890")],
+        )
+        self.assertEqual(parse_curlrc_proxies("proxy = http://127.0.0.1:7890\n"), [("proxy", "http://127.0.0.1:7890")])
+        self.assertEqual(parse_cargo_proxy('[http]\nproxy = "127.0.0.1:7890"\n'), [("http.proxy", "127.0.0.1:7890")])
+        self.assertEqual(
+            parse_systemd_docker_proxy('[Service]\nEnvironment="HTTP_PROXY=http://127.0.0.1:7897" "NO_PROXY=localhost"\n'),
+            [("HTTP_PROXY", "http://127.0.0.1:7897")],
+        )
+
+    def test_all_16_rules_trigger_and_passwords_are_strictly_redacted(self) -> None:
+        secret_pw = "UltraSecretCorpPass98765"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            home = Path(tmp) / "home"
+            cwd = Path(tmp) / "repo"
+            (root / "etc/apt/apt.conf.d").mkdir(parents=True)
+            (root / "proc").mkdir(parents=True)
+            (home / ".config/pip").mkdir(parents=True)
+            (home / ".cargo").mkdir(parents=True)
+            (home / ".docker").mkdir(parents=True)
+            (cwd / ".git").mkdir(parents=True)
+
+            (root / "etc/os-release").write_text('PRETTY_NAME="Ubuntu 24.04 LTS"\n', encoding="utf-8")
+            (root / "proc/version").write_text("Linux version 5.15.153.1-microsoft-standard-WSL2\n", encoding="utf-8")
+            (root / "etc/apt/apt.conf.d/99proxy").write_text(
+                'Acquire::http::Proxy "http://127.0.0.1:7890";\n', encoding="utf-8"
+            )
+            (home / ".bashrc").write_text("export PIP_PROXY=http://127.0.0.1:7890\n", encoding="utf-8")
+            (home / ".gitconfig").write_text(
+                f"[http]\n\tproxy = http://devuser:{secret_pw}@127.0.0.1:7890\n", encoding="utf-8"
+            )
+            (cwd / ".git/config").write_text("[http]\n\tproxy = http://127.0.0.1:8888\n", encoding="utf-8")
+            (home / ".npmrc").write_text("proxy=127.0.0.1:7890\n", encoding="utf-8")
+            (home / ".cargo/config.toml").write_text('[http]\nproxy = "127.0.0.1:7890"\n', encoding="utf-8")
+            (home / ".curlrc").write_text("proxy = https://127.0.0.1:7890\n", encoding="utf-8")
+            (home / ".docker/config.json").write_text(
+                json.dumps({"proxies": {"default": {"httpProxy": "http://127.0.0.1:7897"}}}), encoding="utf-8"
+            )
+
+            env = {
+                "http_proxy": "http://127.0.0.1:7890",
+                "HTTP_PROXY": "http://127.0.0.1:7897",
+                "https_proxy": "https://127.0.0.1:7890",
+                "all_proxy": "socks5://127.0.0.1:7890",
+                "no_proxy": "*.local, 10.0.0.1",
+                "SSL_CERT_FILE": "/nonexistent/corp-ca.pem",
+            }
+            # Simulate port 7897 alive, 7890 and 8888 dead
+            snap = SystemProbe(
+                root_dir=root,
+                home_dir=home,
+                cwd=cwd,
+                env=env,
+                check_port=lambda _h, p: p == 7897,
+                pysocks_override=False,
+                docker_installed_override=True,
+            ).collect()
+
+            self.assertTrue(snap.is_wsl2)
+            self.assertEqual(snap.live_local_ports, (7897,))
+            findings = run_diagnostics(snap)
+            codes = {f.code for f in findings}
+            for expected in (
+                "PD001", "PD002", "PD003", "PD004", "PD005", "PD006", "PD007", "PD008",
+                "PD009", "PD010", "PD011", "PD012", "PD013", "PD014", "PD015", "PD016",
+            ):
+                self.assertIn(expected, codes, f"Expected {expected} in {codes}")
+
+            # Password must NEVER leak in text, JSON, Markdown, or HTML!
+            txt_en = render_doctor_report(snap, findings, lang="en")
+            txt_zh = render_doctor_report(snap, findings, lang="zh")
+            md = render_doctor_markdown(snap, findings, lang="zh")
+            doc_html = render_doctor_html(snap, findings, lang="en")
+            json_str = json.dumps(snap.to_dict())
+            for surface in (txt_en, txt_zh, md, doc_html, json_str):
+                self.assertNotIn(secret_pw, surface)
+            self.assertIn("127.0.0.1:7897", txt_en)
+
+    def test_healthy_clean_host_reports_pd000(self) -> None:
+        snap = ProxySnapshot(os_name="Ubuntu 24.04", live_local_ports=(7897,))
+        findings = run_diagnostics(snap)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].code, "PD000")
+        self.assertEqual(findings[0].severity, "OK")
+
+    def test_fix_cleanup_sha256_tamper_and_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            home = Path(tmp) / "home"
+            (root / "etc").mkdir(parents=True)
+            home.mkdir()
+            gitconfig = home / ".gitconfig"
+            npmrc = home / ".npmrc"
+            orig_git = "[user]\n\tname = haonan\n[http]\n\tproxy = http://127.0.0.1:7890\n"
+            orig_npm = "registry=https://registry.npmjs.org/\nproxy=http://127.0.0.1:7890\n"
+            gitconfig.write_text(orig_git, encoding="utf-8")
+            npmrc.write_text(orig_npm, encoding="utf-8")
+
+            snap = SystemProbe(root_dir=root, home_dir=home, cwd=home, env={}, check_port=lambda _h, _p: False).collect()
+            actions = plan_dead_cleanup(snap)
+            self.assertEqual(len(actions), 2)
+            diff_txt = render_cleanup_diff(actions)
+            self.assertIn("-proxy=http://127.0.0.1:7890", diff_txt)
+
+            res = apply_cleanup(actions, home_dir=home)
+            self.assertTrue(res["applied"])
+            self.assertNotIn("7890", gitconfig.read_text(encoding="utf-8"))
+            self.assertIn("name = haonan", gitconfig.read_text(encoding="utf-8"))
+            self.assertNotIn("7890", npmrc.read_text(encoding="utf-8"))
+            self.assertIn("registry=", npmrc.read_text(encoding="utf-8"))
+
+            # Idempotent re-plan
+            snap2 = SystemProbe(root_dir=root, home_dir=home, cwd=home, env={}, check_port=lambda _h, _p: False).collect()
+            self.assertEqual(plan_dead_cleanup(snap2), [])
+
+            # Restore byte-for-byte
+            rst = restore_snapshot("latest", home_dir=home)
+            self.assertEqual(rst["restored_files"], 2)
+            self.assertEqual(gitconfig.read_text(encoding="utf-8"), orig_git)
+            self.assertEqual(npmrc.read_text(encoding="utf-8"), orig_npm)
+
+            # Corrupt backup blob -> tamper check must refuse restore
+            snap_dir = Path(str(res["snapshot_path"]))
+            blob = next((snap_dir / "files").iterdir())
+            blob.write_bytes(b"CORRUPTED")
+            with self.assertRaises(ValueError):
+                restore_snapshot("latest", home_dir=home)
+
+    def test_shell_snippets_xss_escaping_and_cli_e2e(self) -> None:
+        self.assertIn("unset http_proxy", render_shell_env_snippet(mode="clear", shell="sh"))
+        self.assertIn("set -e http_proxy", render_shell_env_snippet(mode="clear", shell="fish"))
+        use_sh = render_shell_env_snippet(mode="use", proxy_url="127.0.0.1:7897", shell="sh")
+        self.assertIn("export http_proxy=http://127.0.0.1:7897", use_sh)
+        self.assertIn("export NO_PROXY=", use_sh)
+
+        evil_snap = ProxySnapshot(os_name='Linux <script>alert("xss")</script>')
+        doc_html = render_doctor_html(evil_snap, run_diagnostics(evil_snap), lang="en")
+        self.assertNotIn("<script>alert(", doc_html)
+        self.assertIn("&lt;script&gt;", doc_html)
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(main(["doctor", "--json", "--lang", "en"]), 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["version"], __version__)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hp = Path(tmp) / "p.html"
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                self.assertEqual(main(["doctor", "--html", str(hp), "--lang", "zh"]), 0)
+            self.assertTrue(hp.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

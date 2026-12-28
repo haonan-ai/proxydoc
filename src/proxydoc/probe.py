@@ -1,0 +1,470 @@
+"""Read-only, dependency-injectable prober across 11 developer proxy config stores + local loopback ports."""
+
+from __future__ import annotations
+
+import configparser
+import importlib.util
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+from collections.abc import Callable
+from pathlib import Path
+
+from proxydoc.models import (
+    COMMON_LOCAL_PROXY_PORTS,
+    LOOPBACK_HOSTS,
+    ProxyEntry,
+    ProxySnapshot,
+    parse_proxy_endpoint,
+    redact_proxy_url,
+)
+
+PortChecker = Callable[[str, int], bool]
+
+PROXY_ENV_KEYS = ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "PIP_PROXY")
+NO_PROXY_ENV_KEYS = ("no_proxy", "NO_PROXY")
+CA_BUNDLE_ENV_KEYS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_read_text(path: Path) -> str:
+    if not _safe_is_file(path):
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def default_check_loopback_port(host: str, port: int) -> bool:
+    """Fast local-only TCP reachability check (120ms timeout; refuses non-loopback hosts)."""
+    low = host.lower()
+    if low not in LOOPBACK_HOSTS:
+        return False
+    target = "127.0.0.1" if low in {"localhost", "0.0.0.0"} else low
+    try:
+        with socket.create_connection((target, port), timeout=0.12):
+            return True
+    except OSError:
+        return False
+
+
+def _strip_quotes(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+        return s[1:-1].strip()
+    if " #" in s:
+        s = s.split(" #", 1)[0].strip()
+    return s
+
+
+def parse_git_config_proxies(text: str) -> list[tuple[str, str]]:
+    """Parse `[http]` / `[https]` / `[http "url"]` `proxy = ...` entries from git config."""
+    out: list[tuple[str, str]] = []
+    section = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";")):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            section = s[1:-1].strip()
+            continue
+        if "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k_low = k.strip().lower()
+        sec_head = section.split()[0].strip('"').lower() if section else ""
+        if k_low == "proxy" and sec_head in {"http", "https"}:
+            val = _strip_quotes(v)
+            if val:
+                out.append((f"{section}.proxy", val))
+    return out
+
+
+def parse_shell_rc_proxies(text: str) -> list[tuple[str, str]]:
+    """Parse `export http_proxy=...` or `http_proxy=...` lines from shell rc / environment.d files."""
+    out: list[tuple[str, str]] = []
+    valid = set(PROXY_ENV_KEYS)
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$", s)
+        if not m:
+            continue
+        k, raw_v = m.group(1), _strip_quotes(m.group(2))
+        if k in valid and raw_v and not raw_v.startswith("$"):
+            out.append((k, raw_v))
+    return out
+
+
+def parse_npmrc_proxies(text: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";")) or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kl = k.strip().lower()
+        if kl in {"proxy", "https-proxy", "http-proxy"}:
+            val = _strip_quotes(v)
+            if val and val.lower() not in {"null", "false"}:
+                out.append((kl, val))
+    return out
+
+
+def parse_condarc_proxies(text: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    in_block = False
+    block_indent: int | None = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        s = line.strip()
+        if indent == 0:
+            in_block = s.startswith("proxy_servers:")
+            block_indent = None
+            continue
+        if in_block:
+            if block_indent is None:
+                block_indent = indent
+            if indent < block_indent:
+                in_block = False
+                continue
+            if ":" in s:
+                k, v = s.split(":", 1)
+                val = _strip_quotes(v)
+                if k.strip().lower() in {"http", "https"} and val:
+                    out.append((f"proxy_servers.{k.strip().lower()}", val))
+    return out
+
+
+def parse_apt_proxy_conf(text: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", "//")):
+            continue
+        m = re.match(r'^Acquire::(https?|ftp)::Proxy(?:::[^\s"]+)?\s+"([^"]+)"', s, re.IGNORECASE)
+        if m:
+            val = m.group(2).strip()
+            if val and val.upper() != "DIRECT":
+                out.append((f"Acquire::{m.group(1).lower()}::Proxy", val))
+    return out
+
+
+def parse_curlrc_proxies(text: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"^(?:--)?proxy(?:\s*=\s*|\s+)(.+)$", s)
+        if m:
+            val = _strip_quotes(m.group(1))
+            if val:
+                out.append(("proxy", val))
+    return out
+
+
+def parse_cargo_proxy(text: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    in_http = False
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            in_http = s.strip("[] ").lower() == "http"
+            continue
+        if in_http and "=" in s:
+            k, v = s.split("=", 1)
+            if k.strip().lower() == "proxy":
+                val = _strip_quotes(v)
+                if val:
+                    out.append(("http.proxy", val))
+    return out
+
+
+def parse_systemd_docker_proxy(text: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";")):
+            continue
+        if s.startswith("Environment="):
+            rhs = s.split("=", 1)[1].strip()
+            # Extract quoted or unquoted KEY=VALUE tokens
+            for m in re.finditer(r'(?:"([^"]+)"|\'([^\']+)\'|([^\s"]+))', rhs):
+                tok = m.group(1) or m.group(2) or m.group(3) or ""
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    if k in PROXY_ENV_KEYS and v.strip():
+                        out.append((k, v.strip()))
+    return out
+
+
+class SystemProbe:
+    """Read-only proxy environment and developer tool config collector."""
+
+    def __init__(
+        self,
+        *,
+        root_dir: Path | None = None,
+        home_dir: Path | None = None,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        check_port: PortChecker | None = None,
+        pysocks_override: bool | None = None,
+        docker_installed_override: bool | None = None,
+    ) -> None:
+        self.root_dir = Path("/") if root_dir is None else root_dir
+        self.home_dir = Path.home() if home_dir is None else home_dir
+        self.cwd = Path.cwd() if cwd is None else cwd
+        self.env = dict(os.environ) if env is None else dict(env)
+        self.check_port: PortChecker = default_check_loopback_port if check_port is None else check_port
+        self.pysocks_override = pysocks_override
+        self.docker_installed_override = docker_installed_override
+        self._port_cache: dict[tuple[str, int], bool] = {}
+
+    def _sys(self, abs_posix: str) -> Path:
+        return self.root_dir / abs_posix.lstrip("/")
+
+    def _is_port_live(self, host: str, port: int) -> bool:
+        key = (host.lower(), port)
+        if key not in self._port_cache:
+            self._port_cache[key] = bool(self.check_port(host, port))
+        return self._port_cache[key]
+
+    def _make_entry(self, tool: str, key: str, raw_url: str, source: str) -> ProxyEntry:
+        redacted, has_creds = redact_proxy_url(raw_url)
+        scheme, host, port, has_scheme = parse_proxy_endpoint(raw_url)
+        is_lb = host in LOOPBACK_HOSTS
+        reachable: bool | None = None
+        if is_lb and port is not None:
+            reachable = self._is_port_live(host, port)
+        return ProxyEntry(
+            tool=tool,
+            key=key,
+            redacted_url=redacted,
+            scheme=scheme,
+            host=host,
+            port=port,
+            has_scheme=has_scheme,
+            source=source,
+            has_credentials=has_creds,
+            is_loopback=is_lb,
+            reachable=reachable,
+        )
+
+    def _read_os_and_wsl2(self) -> tuple[str, bool]:
+        os_rel = _safe_read_text(self._sys("/etc/os-release"))
+        os_name = platform.platform()
+        for ln in os_rel.splitlines():
+            if ln.startswith("PRETTY_NAME="):
+                os_name = _strip_quotes(ln.split("=", 1)[1])
+                break
+        proc_ver = _safe_read_text(self._sys("/proc/version")).lower()
+        is_wsl2 = ("microsoft" in proc_ver and "wsl2" in proc_ver) or bool(self.env.get("WSL_DISTRO_NAME"))
+        return os_name, is_wsl2
+
+    def _collect_pip_entries(self) -> list[ProxyEntry]:
+        out: list[ProxyEntry] = []
+        candidates = [
+            self.home_dir / ".config/pip/pip.conf",
+            self.home_dir / ".pip/pip.conf",
+            self._sys("/etc/pip.conf"),
+        ]
+        for p in candidates:
+            txt = _safe_read_text(p)
+            if not txt:
+                continue
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read_string(txt)
+            except configparser.Error:
+                continue
+            for sec in cp.sections():
+                if cp.has_option(sec, "proxy"):
+                    val = cp.get(sec, "proxy").strip()
+                    if val:
+                        out.append(self._make_entry("pip", f"{sec}.proxy", val, str(p)))
+        return out
+
+    def _collect_docker_entries(self) -> tuple[list[ProxyEntry], bool]:
+        out: list[ProxyEntry] = []
+        has_daemon = False
+        # Client config ~/.docker/config.json
+        dc = self.home_dir / ".docker/config.json"
+        txt = _safe_read_text(dc)
+        if txt:
+            try:
+                data = json.loads(txt)
+                default_p = (data.get("proxies") or {}).get("default") or {}
+                for k in ("httpProxy", "httpsProxy", "ftpProxy"):
+                    val = str(default_p.get(k) or "").strip()
+                    if val:
+                        out.append(self._make_entry("docker-client", k, val, str(dc)))
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        # Daemon systemd drop-ins
+        d_dir = self._sys("/etc/systemd/system/docker.service.d")
+        if _safe_is_dir(d_dir):
+            try:
+                for p in sorted(d_dir.glob("*.conf")):
+                    for k, v in parse_systemd_docker_proxy(_safe_read_text(p)):
+                        has_daemon = True
+                        out.append(self._make_entry("docker-daemon", k, v, str(p)))
+            except OSError:
+                pass
+        # Daemon /etc/docker/daemon.json
+        dj = self._sys("/etc/docker/daemon.json")
+        dj_txt = _safe_read_text(dj)
+        if dj_txt:
+            try:
+                ddata = json.loads(dj_txt)
+                pobj = ddata.get("proxies") or {}
+                for k in ("http-proxy", "https-proxy"):
+                    val = str(pobj.get(k) or "").strip()
+                    if val:
+                        has_daemon = True
+                        out.append(self._make_entry("docker-daemon", k, val, str(dj)))
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        return out, has_daemon
+
+    def collect(self) -> ProxySnapshot:
+        os_name, is_wsl2 = self._read_os_and_wsl2()
+        entries: list[ProxyEntry] = []
+        env_proxy_vars: dict[str, str] = {}
+        env_no_proxy: dict[str, str] = {}
+
+        # 1. Process environment
+        for k in PROXY_ENV_KEYS:
+            val = self.env.get(k, "").strip()
+            if val:
+                e = self._make_entry("env", k, val, "process-env")
+                entries.append(e)
+                env_proxy_vars[k] = e.redacted_url
+        for k in NO_PROXY_ENV_KEYS:
+            val = self.env.get(k, "").strip()
+            if val:
+                env_no_proxy[k] = val
+
+        # 2. Shell profiles & environment.d
+        rc_files: list[Path] = [
+            self.home_dir / ".bashrc",
+            self.home_dir / ".zshrc",
+            self.home_dir / ".profile",
+        ]
+        env_d = self.home_dir / ".config/environment.d"
+        if _safe_is_dir(env_d):
+            try:
+                rc_files.extend(sorted(env_d.glob("*.conf")))
+            except OSError:
+                pass
+        for p in rc_files:
+            for k, v in parse_shell_rc_proxies(_safe_read_text(p)):
+                entries.append(self._make_entry("shell", k, v, str(p)))
+
+        # 3. Git global & repo-local
+        for p in (self.home_dir / ".gitconfig", self.home_dir / ".config/git/config"):
+            for k, v in parse_git_config_proxies(_safe_read_text(p)):
+                entries.append(self._make_entry("git-global", k, v, str(p)))
+        local_git = self.cwd / ".git/config"
+        if _safe_is_file(local_git):
+            for k, v in parse_git_config_proxies(_safe_read_text(local_git)):
+                entries.append(self._make_entry("git-local", k, v, str(local_git)))
+
+        # 4. Pip
+        entries.extend(self._collect_pip_entries())
+
+        # 5. npm / pnpm
+        for p in (self.home_dir / ".npmrc", self.cwd / ".npmrc"):
+            for k, v in parse_npmrc_proxies(_safe_read_text(p)):
+                entries.append(self._make_entry("npm", k, v, str(p)))
+
+        # 6. Conda / Mamba
+        condarc = self.home_dir / ".condarc"
+        for k, v in parse_condarc_proxies(_safe_read_text(condarc)):
+            entries.append(self._make_entry("conda", k, v, str(condarc)))
+
+        # 7. Docker client & daemon
+        docker_entries, has_docker_daemon = self._collect_docker_entries()
+        entries.extend(docker_entries)
+
+        # 8. APT proxy configs
+        apt_paths: list[Path] = [self._sys("/etc/apt/apt.conf")]
+        apt_d = self._sys("/etc/apt/apt.conf.d")
+        if _safe_is_dir(apt_d):
+            try:
+                apt_paths.extend(sorted(apt_d.iterdir()))
+            except OSError:
+                pass
+        for p in apt_paths:
+            for k, v in parse_apt_proxy_conf(_safe_read_text(p)):
+                entries.append(self._make_entry("apt", k, v, str(p)))
+
+        # 9. Cargo
+        for p in (self.home_dir / ".cargo/config.toml", self.home_dir / ".cargo/config"):
+            for k, v in parse_cargo_proxy(_safe_read_text(p)):
+                entries.append(self._make_entry("cargo", k, v, str(p)))
+
+        # 10. Curl
+        curlrc = self.home_dir / ".curlrc"
+        for k, v in parse_curlrc_proxies(_safe_read_text(curlrc)):
+            entries.append(self._make_entry("curl", k, v, str(curlrc)))
+
+        # 11. Scan common local loopback proxy ports (127.0.0.1 only, zero outbound internet)
+        live_ports = tuple(p for p in COMMON_LOCAL_PROXY_PORTS if self._is_port_live("127.0.0.1", p))
+
+        # 12. Broken custom CA bundle env vars
+        broken_ca: list[tuple[str, str]] = []
+        for k in CA_BUNDLE_ENV_KEYS:
+            p_str = self.env.get(k, "").strip()
+            if p_str:
+                cand = self._sys(p_str) if (self.root_dir != Path("/") and p_str.startswith("/")) else Path(p_str)
+                if not _safe_is_file(cand):
+                    broken_ca.append((k, p_str))
+
+        pysocks = (
+            self.pysocks_override
+            if self.pysocks_override is not None
+            else (importlib.util.find_spec("socks") is not None)
+        )
+        docker_inst = (
+            self.docker_installed_override
+            if self.docker_installed_override is not None
+            else bool(shutil.which("docker") if self.root_dir == Path("/") else _safe_is_file(self._sys("/usr/bin/docker")))
+        )
+
+        return ProxySnapshot(
+            os_name=os_name,
+            is_wsl2=is_wsl2,
+            env_proxy_vars=env_proxy_vars,
+            env_no_proxy=env_no_proxy,
+            entries=entries,
+            live_local_ports=live_ports,
+            pysocks_installed=pysocks,
+            docker_installed=docker_inst,
+            has_docker_daemon_proxy=has_docker_daemon,
+            broken_ca_vars=tuple(broken_ca),
+            home_dir=self.home_dir,
+        )
