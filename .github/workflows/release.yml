@@ -23,12 +23,16 @@ jobs:
         run: |
           ruff check src tests
           PYTHONPATH=src python3 -W error -m unittest discover -s tests -v
-      - name: Build sdist, wheel, and standalone zipapp
+      - name: Build sdist, wheel, deb, and standalone zipapp
         run: |
           python3 -m build
           python3 scripts/build_deb.py
           python3 -m zipapp src -p "/usr/bin/env python3" -m "proxydoc.cli:main" -o dist/proxydoc.pyz
           (cd dist && sha256sum *.whl *.tar.gz *.deb proxydoc.pyz > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -39,8 +43,19 @@ jobs:
             dist/*.deb
             dist/proxydoc.pyz
             dist/SHA256SUMS.txt
+
+  pypi-publish:
+    needs: build-and-release
+    if: vars.PYPI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
       - name: Publish to PyPI (OIDC)
-        if: vars.PYPI_ENABLED == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
+          packages-dir: dist/
           skip-existing: true
