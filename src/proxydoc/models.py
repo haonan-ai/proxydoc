@@ -98,6 +98,7 @@ class ProxySnapshot:
     has_docker_daemon_proxy: bool = False
     broken_ca_vars: tuple[tuple[str, str], ...] = ()  # (VAR_NAME, missing_path)
     gnome_proxy_mode: str = ""  # none | manual | auto | ""
+    configured_mirrors: tuple[tuple[str, str], ...] = ()  # (source, host)
     home_dir: Path = field(default_factory=Path.home)
 
     def to_dict(self) -> dict[str, Any]:
@@ -112,13 +113,14 @@ class ProxySnapshot:
             "has_docker_daemon_proxy": self.has_docker_daemon_proxy,
             "broken_ca_vars": [{"var": k, "path": v} for k, v in self.broken_ca_vars],
             "gnome_proxy_mode": self.gnome_proxy_mode,
+            "configured_mirrors": [{"source": s, "host": h} for s, h in self.configured_mirrors],
             "entries": [asdict(e) for e in self.entries],
         }
 
 
 @dataclass(frozen=True)
 class Finding:
-    code: str  # PD000..PD016
+    code: str  # PD000..PD020
     severity: str  # ERROR | WARN | INFO | OK
     title_en: str
     title_zh: str

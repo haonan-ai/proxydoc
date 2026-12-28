@@ -286,6 +286,66 @@ def parse_systemd_docker_proxy(text: str) -> list[tuple[str, str]]:
     return out
 
 
+DOMESTIC_MIRROR_HOSTS: frozenset[str] = frozenset(
+    {
+        "pypi.tuna.tsinghua.edu.cn",
+        "mirrors.tuna.tsinghua.edu.cn",
+        "mirrors.bfsu.edu.cn",
+        "mirrors.aliyun.com",
+        "mirrors.cloud.tencent.com",
+        "pypi.mirrors.ustc.edu.cn",
+        "mirrors.ustc.edu.cn",
+        "registry.npmmirror.com",
+        "repo.huaweicloud.com",
+        "mirrors.huaweicloud.com",
+        "hf-mirror.com",
+    }
+)
+
+
+def parse_ssh_proxy_commands(text: str) -> list[tuple[str, str]]:
+    """Extract loopback proxy endpoints from `~/.ssh/config` `ProxyCommand` lines."""
+    out: list[tuple[str, str]] = []
+    cur_host = "*"
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        low = s.lower()
+        if low.startswith("host "):
+            cur_host = s.split(None, 1)[1].strip()
+            continue
+        if low.startswith("proxycommand"):
+            # Match `127.0.0.1:7890`, `localhost:7897`, or `PROXY:127.0.0.1:...proxyport=7890`
+            m_hp = re.search(r"(127\.0\.0\.1|localhost):(\d{2,5})\b", s, flags=re.IGNORECASE)
+            if m_hp:
+                scheme = "socks5" if re.search(r"(?:-X\s*5|-S\b|socks)", s, flags=re.IGNORECASE) else "http"
+                out.append((f"Host {cur_host}", f"{scheme}://{m_hp.group(1)}:{m_hp.group(2)}"))
+                continue
+            m_soc = re.search(
+                r"PROXY:(127\.0\.0\.1|localhost):[^,\s]+,proxyport=(\d{2,5})", s, flags=re.IGNORECASE
+            )
+            if m_soc:
+                out.append((f"Host {cur_host}", f"http://{m_soc.group(1)}:{m_soc.group(2)}"))
+    return out
+
+
+def extract_mirror_host(raw_url: str) -> str:
+    """Return lowercase hostname if `raw_url` points to a known domestic mirror."""
+    from urllib.parse import urlsplit
+
+    val = raw_url.strip().strip('"').strip("'")
+    if not val:
+        return ""
+    if "://" not in val:
+        val = f"https://{val}"
+    try:
+        host = (urlsplit(val).hostname or "").lower()
+    except ValueError:
+        return ""
+    return host if host in DOMESTIC_MIRROR_HOSTS else ""
+
+
 class SystemProbe:
     """Read-only proxy environment and developer tool config collector."""
 
@@ -532,10 +592,45 @@ class SystemProbe:
         gnome_mode, gnome_entries = self._collect_gnome_proxy_entries()
         entries.extend(gnome_entries)
 
-        # 12. Scan common local loopback proxy ports (127.0.0.1 only, zero outbound internet)
+        # 12. SSH config ProxyCommand loopback proxies (`~/.ssh/config`)
+        ssh_cfg = self.home_dir / ".ssh/config"
+        for k, v in parse_ssh_proxy_commands(_safe_read_text(ssh_cfg)):
+            entries.append(self._make_entry("ssh", k, v, str(ssh_cfg)))
+
+        # 13. Domestic mirror URLs in env / pip.conf / .npmrc (for proxy hairpinning check)
+        mirrors: list[tuple[str, str]] = []
+        seen_mirrors: set[tuple[str, str]] = set()
+
+        def _add_mirror(src: str, url_val: str) -> None:
+            host = extract_mirror_host(url_val)
+            if host and (src, host) not in seen_mirrors:
+                seen_mirrors.add((src, host))
+                mirrors.append((src, host))
+
+        for env_k in ("PIP_INDEX_URL", "UV_INDEX_URL", "UV_DEFAULT_INDEX", "HF_ENDPOINT", "NPM_CONFIG_REGISTRY"):
+            if self.env.get(env_k):
+                _add_mirror(f"env:{env_k}", self.env[env_k])
+        for pip_p in (self.home_dir / ".config/pip/pip.conf", self.home_dir / ".pip/pip.conf", self._sys("/etc/pip.conf")):
+            ptxt = _safe_read_text(pip_p)
+            if ptxt:
+                cp = configparser.ConfigParser(interpolation=None)
+                try:
+                    cp.read_string(ptxt)
+                    for sec in cp.sections():
+                        if cp.has_option(sec, "index-url"):
+                            _add_mirror(str(pip_p), cp.get(sec, "index-url"))
+                except configparser.Error:
+                    pass
+        for npm_p in (self.home_dir / ".npmrc", self.cwd / ".npmrc"):
+            for ln in _safe_read_text(npm_p).splitlines():
+                s = ln.strip()
+                if s.lower().startswith("registry="):
+                    _add_mirror(str(npm_p), s.split("=", 1)[1])
+
+        # 14. Scan common local loopback proxy ports (127.0.0.1 only, zero outbound internet)
         live_ports = tuple(p for p in COMMON_LOCAL_PROXY_PORTS if self._is_port_live("127.0.0.1", p))
 
-        # 12. Broken custom CA bundle env vars
+        # 15. Broken custom CA bundle env vars
         broken_ca: list[tuple[str, str]] = []
         for k in CA_BUNDLE_ENV_KEYS:
             p_str = self.env.get(k, "").strip()
@@ -567,5 +662,6 @@ class SystemProbe:
             has_docker_daemon_proxy=has_docker_daemon,
             broken_ca_vars=tuple(broken_ca),
             gnome_proxy_mode=gnome_mode,
+            configured_mirrors=tuple(mirrors),
             home_dir=self.home_dir,
         )

@@ -2,6 +2,13 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- **SSH `ProxyCommand` dead loopback port detection (`PD018`)**: Scans `~/.ssh/config` for `ProxyCommand` rules pointing at `127.0.0.1:<port>` / `localhost:<port>` (`nc`, `connect`, `socat`) to catch `kex_exchange_identification: Connection closed by remote host` before `git push` fails.
+- **Domestic mirror proxy hairpinning check (`PD019`)**: Detects China/domestic mirrors (`pypi.tuna.tsinghua.edu.cn`, `mirrors.aliyun.com`, `mirrors.cloud.tencent.com`, `pypi.mirrors.ustc.edu.cn`, `registry.npmmirror.com`, `hf-mirror.com`, etc.) in env / `pip.conf` / `.npmrc` routed through an active proxy without `NO_PROXY` exemption (preventing HTTP 403 and overseas hairpinning).
+- **Non-portable `NO_PROXY` syntax check (`PD020`)**: Flags spaces after commas, CIDR subnets like `10.0.0.0/8` (ignored by Python `urllib`/`requests` & Node), and `*.domain` wildcards.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

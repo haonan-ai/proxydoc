@@ -395,6 +395,100 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
             )
         )
 
+    # PD018: `~/.ssh/config` ProxyCommand points to a DEAD loopback proxy port
+    dead_ssh = [e for e in snapshot.entries if e.tool == "ssh" and e.is_loopback and e.reachable is False]
+    if dead_ssh:
+        desc = ", ".join(f"{e.key} -> {e.redacted_url}" for e in dead_ssh[:3])
+        findings.append(
+            Finding(
+                code="PD018",
+                severity="ERROR",
+                title_en=f"`~/.ssh/config` ProxyCommand points to a DEAD local proxy port ({desc})",
+                title_zh=f"`~/.ssh/config` 中的 ProxyCommand 指向已关闭的本地代理端口（{desc}）",
+                detail_en=(
+                    "A dead local `ProxyCommand` causes `git push`/`ssh` to fail immediately with "
+                    "`kex_exchange_identification: Connection closed by remote host`."
+                ),
+                detail_zh=(
+                    "指向死端口的 SSH `ProxyCommand` 会让 `git push` / `ssh` 瞬间报 "
+                    "`kex_exchange_identification: Connection closed by remote host`。"
+                ),
+                suggestion_en="Start the matching local proxy, update the port in `~/.ssh/config`, or comment out the stale `ProxyCommand` line.",
+                suggestion_zh="请启动对应端口的代理客户端、更正 `~/.ssh/config` 端口号，或注释掉过时的 `ProxyCommand`。",
+                category="ssh",
+            )
+        )
+
+    # PD019: Domestic PyPI/npm/HF mirror routed through active proxy without NO_PROXY exemption
+    if snapshot.env_proxy_vars and snapshot.configured_mirrors:
+        np_tokens = {
+            tok.strip().lstrip(".").lower()
+            for v in snapshot.env_no_proxy.values()
+            for tok in v.split(",")
+            if tok.strip()
+        }
+        unexempted = [
+            (src, host)
+            for src, host in snapshot.configured_mirrors
+            if "*" not in np_tokens and not any(host == t or host.endswith("." + t) for t in np_tokens)
+        ]
+        if unexempted:
+            hosts = sorted({h for _, h in unexempted})
+            srcs = ", ".join(f"{h} ({s})" for s, h in unexempted[:4])
+            findings.append(
+                Finding(
+                    code="PD019",
+                    severity="WARN",
+                    title_en=f"Domestic mirror(s) routed through active proxy without `NO_PROXY` exemption: {', '.join(hosts)}",
+                    title_zh=f"国内镜像源未加入 `NO_PROXY`，正被迫绕道代理访问：{', '.join(hosts)}",
+                    detail_en=(
+                        f"Detected {srcs} alongside active proxy env vars. Many regional mirrors (e.g. Tsinghua/Aliyun/USTC) "
+                        "return HTTP 403 or slow down dramatically when accessed through overseas proxy exits."
+                    ),
+                    detail_zh=(
+                        f"检测到 {srcs} 且当前终端开启了代理。许多国内高校/云镜像（如清华、中科大、阿里云）对海外代理出口直接返回 HTTP 403 或极慢绕路。"
+                    ),
+                    suggestion_en=f"Append `{','.join(hosts)}` to `NO_PROXY` and `no_proxy` so domestic mirrors bypass the proxy.",
+                    suggestion_zh=f"请将 `{','.join(hosts)}` 追加到 `NO_PROXY` / `no_proxy` 中，让国内镜像走直连。",
+                    category="mirror",
+                )
+            )
+
+    # PD020: Malformed or non-portable NO_PROXY syntax (spaces, CIDR subnets, or `*.` wildcards)
+    if snapshot.env_no_proxy:
+        bad_tokens: list[str] = []
+        for raw_val in snapshot.env_no_proxy.values():
+            for raw_tok in raw_val.split(","):
+                if not raw_tok:
+                    continue
+                if raw_tok != raw_tok.strip():
+                    bad_tokens.append(f"leading/trailing space in {raw_tok!r}")
+                tok = raw_tok.strip()
+                if "/" in tok and any(c.isdigit() for c in tok):
+                    bad_tokens.append(f"CIDR `{tok}` (ignored by Python urllib/requests & Node)")
+                elif tok.startswith("*."):
+                    bad_tokens.append(f"wildcard `{tok}` (prefer `{tok[1:]}` for curl/Python portability)")
+        if bad_tokens:
+            uniq = list(dict.fromkeys(bad_tokens))[:4]
+            findings.append(
+                Finding(
+                    code="PD020",
+                    severity="WARN",
+                    title_en=f"Non-portable `NO_PROXY` syntax detected ({'; '.join(uniq)})",
+                    title_zh=f"`NO_PROXY` 存在跨工具不兼容写法（{'；'.join(uniq)}）",
+                    detail_en=(
+                        "Whitespace after commas breaks exact host matching in `curl`/Python `urllib`, CIDR blocks like `10.0.0.0/8` "
+                        "are ignored by Python `requests`/`urllib` and Node, and `*.domain` fails in several parsers expecting `.domain`."
+                    ),
+                    detail_zh=(
+                        "逗号后的空格会导致 `curl`/Python 匹配失败；`10.0.0.0/8` 这类 CIDR 网段会被 Python `requests`/`urllib` 与 Node 直接忽略；`*.domain` 写法在部分工具中不生效。"
+                    ),
+                    suggestion_en='Run `eval "$(proxydoc env --fix-noproxy)"` and use comma-separated hostnames / `.domain` suffixes without spaces.',
+                    suggestion_zh='建议去掉逗号后空格，域名后缀改用 `.example.com`，必要时运行 `eval "$(proxydoc env --fix-noproxy)"`。',
+                    category="no_proxy",
+                )
+            )
+
     if not findings:
         findings.append(
             Finding(

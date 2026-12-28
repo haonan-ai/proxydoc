@@ -30,7 +30,7 @@ Every developer behind a local proxy (Clash, v2ray, SSH tunnel) or corporate pro
 > Requires **Python 3.10+** (zero third-party pip dependencies).
 
 ```bash
-# 1. Instant read-only 16-rule proxy conflict check (touches nothing)
+# 1. Instant read-only 20-rule proxy conflict check (touches nothing)
 uvx proxydoc doctor
 
 # 2. Export redacted Markdown or offline HTML report
@@ -50,7 +50,7 @@ uvx proxydoc restore latest
 
 ---
 
-## 16 Diagnostic Rules (`PD001`–`PD016`)
+## 20 Diagnostic Rules (`PD001`–`PD020`)
 
 | Code | Category | What it detects |
 | :--- | :---: | :--- |
@@ -70,6 +70,10 @@ uvx proxydoc restore latest
 | `PD014` | Env | Only single-case proxy variable set (`HTTP_PROXY` without `http_proxy`, or vice versa) |
 | `PD015` | Scheme | Bare `host:port` missing `http://` scheme (rejected by `uv`/`httpx`/`cargo`) |
 | `PD016` | Env | Shell rc file persists proxy exports not active in current shell |
+| `PD017` | Desktop | GNOME System Proxy (`org.gnome.system.proxy`) stuck on `manual` pointing to a dead port |
+| `PD018` | SSH | `~/.ssh/config` `ProxyCommand` pointing to a dead loopback proxy port |
+| `PD019` | Mirror | Domestic PyPI/npm/HF mirror routed through active proxy without `NO_PROXY` exemption |
+| `PD020` | NO_PROXY | Non-portable `NO_PROXY` syntax (spaces after commas, CIDR subnets, or `*.` wildcards) |
 
 ## License
 

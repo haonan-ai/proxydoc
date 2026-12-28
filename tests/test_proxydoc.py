@@ -296,6 +296,64 @@ class ProxyDocTests(unittest.TestCase):
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["ports_probed"], [1])
 
+    def test_v040_ssh_proxycommand_domestic_mirror_and_noproxy_syntax(self) -> None:
+        from proxydoc.probe import extract_mirror_host, parse_ssh_proxy_commands
+
+        ssh_txt = (
+            "Host github.com\n"
+            "  HostName ssh.github.com\n"
+            "  Port 443\n"
+            "  ProxyCommand nc -X 5 -x 127.0.0.1:7890 %h %p\n"
+        )
+        self.assertEqual(parse_ssh_proxy_commands(ssh_txt), [("Host github.com", "socks5://127.0.0.1:7890")])
+        self.assertEqual(extract_mirror_host("https://pypi.tuna.tsinghua.edu.cn/simple"), "pypi.tuna.tsinghua.edu.cn")
+        self.assertEqual(extract_mirror_host("https://pypi.org/simple"), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            home = Path(tmp) / "home"
+            (home / ".ssh").mkdir(parents=True)
+            (home / ".config/pip").mkdir(parents=True)
+            (home / ".ssh/config").write_text(ssh_txt, encoding="utf-8")
+            (home / ".config/pip/pip.conf").write_text(
+                "[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\n",
+                encoding="utf-8",
+            )
+            snap = SystemProbe(
+                root_dir=root,
+                home_dir=home,
+                cwd=home,
+                env={
+                    "HTTP_PROXY": "http://127.0.0.1:7897",
+                    "http_proxy": "http://127.0.0.1:7897",
+                    "NO_PROXY": "localhost, 127.0.0.1,10.0.0.0/8,*.corp.local",
+                },
+                check_port=lambda _h, p: p == 7897,
+                run_cmd=lambda _c: (1, ""),
+            ).collect()
+            codes = {f.code for f in run_diagnostics(snap)}
+            self.assertIn("PD018", codes)
+            self.assertIn("PD019", codes)
+            self.assertIn("PD020", codes)
+
+            # When mirror is exempted and NO_PROXY is clean, PD019 and PD020 disappear
+            snap_clean = SystemProbe(
+                root_dir=root,
+                home_dir=home,
+                cwd=home,
+                env={
+                    "HTTP_PROXY": "http://127.0.0.1:7897",
+                    "http_proxy": "http://127.0.0.1:7897",
+                    "NO_PROXY": "localhost,127.0.0.1,::1,pypi.tuna.tsinghua.edu.cn,.corp.local",
+                },
+                check_port=lambda _h, p: p in (7890, 7897),
+                run_cmd=lambda _c: (1, ""),
+            ).collect()
+            clean_codes = {f.code for f in run_diagnostics(snap_clean)}
+            self.assertNotIn("PD018", clean_codes)
+            self.assertNotIn("PD019", clean_codes)
+            self.assertNotIn("PD020", clean_codes)
+
 
 if __name__ == "__main__":
     unittest.main()
