@@ -2,6 +2,12 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **GNOME Desktop System Proxy stuck-manual detection (`PD017`)**: Queries `gsettings org.gnome.system.proxy` (`mode` + `http`/`https`/`socks` host/port) and alerts when an exited proxy client leaves GNOME System Proxy stuck in `'manual'` pointing at a dead local port.
+- **Native Ubuntu/Debian `.deb` builder (`scripts/build_deb.py`)** and terminal showcase SVG (`assets/demo.svg`).
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

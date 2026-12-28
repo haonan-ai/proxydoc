@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="390" viewBox="0 0 840 390">
+  <rect width="840" height="390" rx="12" fill="#0d1117"/>
+  <rect width="840" height="36" rx="12" fill="#161b22"/>
+  <circle cx="22" cy="18" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="18" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="18" r="6" fill="#27c93f"/>
+  <text x="420" y="23" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13" text-anchor="middle">proxydoc v0.2.0 — Zero-Dependency Developer Proxy &amp; Localhost Conflict Doctor</text>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12.5">
+    <text x="22" y="64" fill="#58a6ff">$ uvx proxydoc doctor</text>
+    <text x="22" y="86" fill="#8b949e">OS: Ubuntu 24.04.5 LTS | Live Local Ports: 127.0.0.1:7897 | Scanned: 11 config stores</text>
+    <text x="22" y="114" fill="#f85149">[ERROR] PD001: 2 proxy config(s) point to DEAD port 127.0.0.1:7890 (git-global, npm)</text>
+    <text x="36" y="132" fill="#c9d1d9">-&gt; Live local proxy detected on 127.0.0.1:7897; run `proxydoc fix --dry-run`</text>
+    <text x="22" y="158" fill="#f85149">[ERROR] PD005: all_proxy=socks5://127.0.0.1:7890 without PySocks (breaks pip/httpx)</text>
+    <text x="36" y="176" fill="#c9d1d9">-&gt; Switch to HTTP mixed port + unset all_proxy: eval "$(proxydoc env --use 127.0.0.1:7897)"</text>
+    <text x="22" y="202" fill="#d29922">[WARN ] PD003: Active proxy set, but NO_PROXY misses localhost,127.0.0.1 (Ollama 502 trap)</text>
+    <text x="22" y="226" fill="#f85149">[ERROR] PD017: GNOME System Proxy stuck on manual -&gt; DEAD 127.0.0.1:7890</text>
+    <text x="36" y="244" fill="#c9d1d9">-&gt; Reset cleanly: gsettings set org.gnome.system.proxy mode 'none'</text>
+    <text x="22" y="272" fill="#d29922">[WARN ] PD012: Plaintext password in ~/.gitconfig redacted automatically (user:***@...)</text>
+    <text x="22" y="306" fill="#58a6ff">$ proxydoc fix &amp;&amp; eval "$(proxydoc env --use http://127.0.0.1:7897)"</text>
+    <text x="22" y="328" fill="#3fb950">Cleaned 2 file(s). SHA-256 backup saved (undo anytime via `proxydoc restore latest`).</text>
+    <text x="22" y="356" fill="#8b949e">Zero external pip deps · Zero outbound network probes · Passwords always redacted</text>
+  </g>
+</svg>

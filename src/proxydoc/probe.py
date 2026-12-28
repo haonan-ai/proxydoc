@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import socket
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,6 +24,15 @@ from proxydoc.models import (
 )
 
 PortChecker = Callable[[str, int], bool]
+CmdRunner = Callable[[list[str]], tuple[int, str]]
+
+
+def default_run_cmd(cmd: list[str]) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, check=False)
+        return proc.returncode, proc.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
 
 PROXY_ENV_KEYS = ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "PIP_PROXY")
 NO_PROXY_ENV_KEYS = ("no_proxy", "NO_PROXY")
@@ -232,6 +242,7 @@ class SystemProbe:
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
         check_port: PortChecker | None = None,
+        run_cmd: CmdRunner | None = None,
         pysocks_override: bool | None = None,
         docker_installed_override: bool | None = None,
     ) -> None:
@@ -240,6 +251,7 @@ class SystemProbe:
         self.cwd = Path.cwd() if cwd is None else cwd
         self.env = dict(os.environ) if env is None else dict(env)
         self.check_port: PortChecker = default_check_loopback_port if check_port is None else check_port
+        self.run_cmd: CmdRunner = default_run_cmd if run_cmd is None else run_cmd
         self.pysocks_override = pysocks_override
         self.docker_installed_override = docker_installed_override
         self._port_cache: dict[tuple[str, int], bool] = {}
@@ -350,6 +362,35 @@ class SystemProbe:
                 pass
         return out, has_daemon
 
+    def _collect_gnome_proxy_entries(self) -> tuple[str, list[ProxyEntry]]:
+        if self.run_cmd is default_run_cmd and not shutil.which("gsettings"):
+            return "", []
+        rc, out = self.run_cmd(["gsettings", "get", "org.gnome.system.proxy", "mode"])
+        if rc != 0 or not out.strip():
+            return "", []
+        mode = _strip_quotes(out.strip()).lower()
+        if mode != "manual":
+            return mode, []
+        entries: list[ProxyEntry] = []
+        for proto, scheme in (("http", "http"), ("https", "http"), ("socks", "socks5")):
+            rc_h, h_out = self.run_cmd(["gsettings", "get", f"org.gnome.system.proxy.{proto}", "host"])
+            rc_p, p_out = self.run_cmd(["gsettings", "get", f"org.gnome.system.proxy.{proto}", "port"])
+            host = _strip_quotes(h_out.strip()) if rc_h == 0 else ""
+            try:
+                port = int(p_out.strip()) if rc_p == 0 else 0
+            except ValueError:
+                port = 0
+            if host and port > 0:
+                entries.append(
+                    self._make_entry(
+                        "gnome",
+                        f"org.gnome.system.proxy.{proto}",
+                        f"{scheme}://{host}:{port}",
+                        "gsettings:org.gnome.system.proxy",
+                    )
+                )
+        return mode, entries
+
     def collect(self) -> ProxySnapshot:
         os_name, is_wsl2 = self._read_os_and_wsl2()
         entries: list[ProxyEntry] = []
@@ -432,7 +473,11 @@ class SystemProbe:
         for k, v in parse_curlrc_proxies(_safe_read_text(curlrc)):
             entries.append(self._make_entry("curl", k, v, str(curlrc)))
 
-        # 11. Scan common local loopback proxy ports (127.0.0.1 only, zero outbound internet)
+        # 11. GNOME Desktop System Proxy (gsettings)
+        gnome_mode, gnome_entries = self._collect_gnome_proxy_entries()
+        entries.extend(gnome_entries)
+
+        # 12. Scan common local loopback proxy ports (127.0.0.1 only, zero outbound internet)
         live_ports = tuple(p for p in COMMON_LOCAL_PROXY_PORTS if self._is_port_live("127.0.0.1", p))
 
         # 12. Broken custom CA bundle env vars
@@ -466,5 +511,6 @@ class SystemProbe:
             docker_installed=docker_inst,
             has_docker_daemon_proxy=has_docker_daemon,
             broken_ca_vars=tuple(broken_ca),
+            gnome_proxy_mode=gnome_mode,
             home_dir=self.home_dir,
         )

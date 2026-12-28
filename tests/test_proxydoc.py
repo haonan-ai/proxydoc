@@ -225,6 +225,35 @@ class ProxyDocTests(unittest.TestCase):
                 self.assertEqual(main(["doctor", "--html", str(hp), "--lang", "zh"]), 0)
             self.assertTrue(hp.is_file())
 
+    def test_v020_pd017_gnome_stuck_manual_proxy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            home = Path(tmp) / "home"
+            (root / "etc").mkdir(parents=True)
+            home.mkdir()
+
+            def fake_cmd(cmd: list[str]) -> tuple[int, str]:
+                if cmd == ["gsettings", "get", "org.gnome.system.proxy", "mode"]:
+                    return 0, "'manual'\n"
+                if cmd == ["gsettings", "get", "org.gnome.system.proxy.http", "host"]:
+                    return 0, "'127.0.0.1'\n"
+                if cmd == ["gsettings", "get", "org.gnome.system.proxy.http", "port"]:
+                    return 0, "7890\n"
+                return 1, ""
+
+            snap = SystemProbe(
+                root_dir=root,
+                home_dir=home,
+                cwd=home,
+                env={},
+                check_port=lambda _h, _p: False,
+                run_cmd=fake_cmd,
+            ).collect()
+            self.assertEqual(snap.gnome_proxy_mode, "manual")
+            codes = {f.code for f in run_diagnostics(snap)}
+            self.assertIn("PD017", codes)
+            self.assertIn("PD001", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

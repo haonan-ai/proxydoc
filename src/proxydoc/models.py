@@ -97,6 +97,7 @@ class ProxySnapshot:
     docker_installed: bool = False
     has_docker_daemon_proxy: bool = False
     broken_ca_vars: tuple[tuple[str, str], ...] = ()  # (VAR_NAME, missing_path)
+    gnome_proxy_mode: str = ""  # none | manual | auto | ""
     home_dir: Path = field(default_factory=Path.home)
 
     def to_dict(self) -> dict[str, Any]:
@@ -110,6 +111,7 @@ class ProxySnapshot:
             "docker_installed": self.docker_installed,
             "has_docker_daemon_proxy": self.has_docker_daemon_proxy,
             "broken_ca_vars": [{"var": k, "path": v} for k, v in self.broken_ca_vars],
+            "gnome_proxy_mode": self.gnome_proxy_mode,
             "entries": [asdict(e) for e in self.entries],
         }
 

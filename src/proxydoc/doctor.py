@@ -1,4 +1,4 @@
-"""Structured 16-rule developer proxy & localhost conflict diagnostic engine + HTML/Markdown renderers."""
+"""Structured 17-rule developer proxy & localhost conflict diagnostic engine + HTML/Markdown renderers."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def _has_loopback_exclusions(no_proxy_val: str) -> bool:
 
 
 def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
-    """Evaluate all 16 developer proxy & localhost conflict diagnostic rules."""
+    """Evaluate all 17 developer proxy & localhost conflict diagnostic rules."""
     findings: list[Finding] = []
 
     # PD001: Dead local loopback proxy port(s)
@@ -369,6 +369,29 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
                 suggestion_en=f"Review `{srcs}` and remove stale `export *_proxy=...` lines if no longer needed.",
                 suggestion_zh=f"请检查 `{srcs}`，如不再需要固定代理请清理过时的 `export *_proxy=...` 行。",
                 category="env",
+            )
+        )
+
+    # PD017: GNOME Desktop System Proxy stuck on `manual` pointing to a dead loopback port
+    dead_gnome = [e for e in snapshot.entries if e.tool == "gnome" and e.is_loopback and e.reachable is False]
+    if snapshot.gnome_proxy_mode == "manual" and dead_gnome:
+        desc = ", ".join(f"{e.key}={e.redacted_url}" for e in dead_gnome[:3])
+        findings.append(
+            Finding(
+                code="PD017",
+                severity="ERROR",
+                title_en=f"GNOME System Proxy is stuck on `manual` pointing to a DEAD local port ({desc})",
+                title_zh=f"GNOME 桌面系统代理卡在 `manual` 模式且指向已关闭的死端口（{desc}）",
+                detail_en=(
+                    "When a proxy GUI (Clash/v2ray) exits unexpectedly, GNOME `org.gnome.system.proxy` stays in `manual` mode, "
+                    "breaking Chrome, Firefox, GNOME Software, and every newly opened terminal."
+                ),
+                detail_zh=(
+                    "代理客户端异常退出后，GNOME `org.gnome.system.proxy` 会残留在 `manual` 模式，导致 Chrome、Firefox 以及所有新开终端全部断网。"
+                ),
+                suggestion_en="Reset GNOME System Proxy cleanly: `gsettings set org.gnome.system.proxy mode 'none'`.",
+                suggestion_zh="一行重置 GNOME 系统代理：`gsettings set org.gnome.system.proxy mode 'none'`。",
+                category="desktop",
             )
         )
 
