@@ -254,6 +254,48 @@ class ProxyDocTests(unittest.TestCase):
             self.assertIn("PD017", codes)
             self.assertIn("PD001", codes)
 
+    def test_v030_live_loopback_socket_fingerprinter(self) -> None:
+        import socketserver
+        import threading
+
+        from proxydoc.probe import default_check_loopback_port, fingerprint_loopback_port
+
+        class MixedMockHandler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                data = self.request.recv(64)
+                if data.startswith(b"\x05"):
+                    self.request.sendall(b"\x05\x00")
+                elif data.startswith(b"OPTIONS"):
+                    self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+        class ReusableTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        with ReusableTCPServer(("127.0.0.1", 0), MixedMockHandler) as srv:
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                self.assertTrue(default_check_loopback_port("127.0.0.1", port))
+                fp = fingerprint_loopback_port(port)
+                self.assertTrue(fp["open"])
+                self.assertEqual(fp["kind"], "mixed-http-socks5")
+                self.assertIn("http", fp["protocols"])
+                self.assertIn("socks5", fp["protocols"])
+            finally:
+                srv.shutdown()
+
+        # Non-loopback host MUST be rejected strictly
+        with self.assertRaises(ValueError):
+            fingerprint_loopback_port(80, host="8.8.8.8")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = main(["probe-local", "--port", "1", "--json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["ports_probed"], [1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,11 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- **Local-only proxy protocol fingerprinter (`proxydoc probe-local`)**: Safely probes loopback (`127.0.0.1`) proxy ports (strictly refusing non-loopback hosts, zero outbound internet traffic) to detect real TCP RTT and distinguish `mixed-http-socks5`, `http`, `socks5`, and `tcp-other` listeners.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

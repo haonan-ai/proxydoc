@@ -11,8 +11,10 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from proxydoc.models import (
     COMMON_LOCAL_PROXY_PORTS,
@@ -73,6 +75,59 @@ def default_check_loopback_port(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def fingerprint_loopback_port(port: int, *, host: str = "127.0.0.1", timeout: float = 0.25) -> dict[str, Any]:
+    """Safely fingerprint a local loopback port (`127.0.0.1` / `::1` only) for SOCKS5 vs HTTP proxy support.
+
+    Never connects to remote hosts; strictly limited to loopback sockets.
+    """
+    low = host.lower()
+    if low not in LOOPBACK_HOSTS:
+        raise ValueError(f"Refusing non-loopback host: {host!r}")
+    target = "127.0.0.1" if low in {"localhost", "0.0.0.0"} else low
+
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((target, port), timeout=timeout) as sock:
+            rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            sock.settimeout(timeout)
+            # 1. Test 3-byte SOCKS5 no-auth greeting (0x05 0x01 0x00 -> expects 0x05 <method>)
+            socks5 = False
+            try:
+                sock.sendall(b"\x05\x01\x00")
+                resp = sock.recv(2)
+                socks5 = len(resp) == 2 and resp[0] == 0x05
+            except OSError:
+                socks5 = False
+    except OSError:
+        return {"host": target, "port": port, "open": False, "rtt_ms": None, "protocols": []}
+
+    # 2. Test HTTP response on a fresh loopback socket
+    http_ok = False
+    try:
+        with socket.create_connection((target, port), timeout=timeout) as sock2:
+            sock2.settimeout(timeout)
+            sock2.sendall(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            resp2 = sock2.recv(16)
+            http_ok = resp2.startswith(b"HTTP/")
+    except OSError:
+        http_ok = False
+
+    protos: list[str] = []
+    if http_ok:
+        protos.append("http")
+    if socks5:
+        protos.append("socks5")
+    if http_ok and socks5:
+        kind = "mixed-http-socks5"
+    elif http_ok:
+        kind = "http"
+    elif socks5:
+        kind = "socks5"
+    else:
+        kind = "tcp-other"
+    return {"host": target, "port": port, "open": True, "rtt_ms": rtt_ms, "protocols": protos, "kind": kind}
 
 
 def _strip_quotes(val: str) -> str:

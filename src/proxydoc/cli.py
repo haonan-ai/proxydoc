@@ -21,7 +21,8 @@ from proxydoc.fixer import (
     restore_snapshot,
 )
 from proxydoc.i18n import detect_default_lang, pick
-from proxydoc.probe import SystemProbe
+from proxydoc.models import COMMON_LOCAL_PROXY_PORTS
+from proxydoc.probe import SystemProbe, fingerprint_loopback_port
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -54,6 +55,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rst = sub.add_parser("restore", help="Restore a previous SHA-256 backup snapshot.")
     p_rst.add_argument("snapshot_id", nargs="?", default="latest", help="Snapshot ID or 'latest'")
     p_rst.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
+
+    p_pl = sub.add_parser("probe-local", help="Safely fingerprint local 127.0.0.1 proxy ports (HTTP vs SOCKS5 vs mixed, zero outbound traffic).")
+    p_pl.add_argument("--port", type=int, action="append", default=None, help="Specific loopback port(s) to probe (default: common proxy ports)")
+    p_pl.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_pl.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
 
     return p
 
@@ -143,6 +149,27 @@ def main(argv: list[str] | None = None) -> int:
                 f"已从备份 {res['snapshot_id']} 完整还原 {res['restored_files']} 个文件。",
             )
         )
+        return 0
+
+    if args.cmd == "probe-local":
+        ports = tuple(args.port) if args.port else COMMON_LOCAL_PROXY_PORTS
+        results = [fingerprint_loopback_port(p) for p in ports]
+        live = [r for r in results if r["open"]]
+        if args.json:
+            print(json.dumps({"ports_probed": list(ports), "live": live, "results": results}, indent=2))
+            return 0
+        if not live:
+            print(
+                pick(
+                    lang,
+                    f"No live local proxy ports detected on 127.0.0.1 ({', '.join(str(p) for p in ports)}).",
+                    f"本机 127.0.0.1 未检测到正在监听的常见代理端口（已探：{', '.join(str(p) for p in ports)}）。",
+                )
+            )
+            return 0
+        for r in live:
+            protos = "+".join(r["protocols"]) or "unknown"
+            print(f"  127.0.0.1:{r['port']:<5d} | {r['kind']:<18s} | protos={protos:<12s} | rtt={r['rtt_ms']}ms")
         return 0
 
     return 0
