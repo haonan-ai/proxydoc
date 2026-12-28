@@ -99,6 +99,7 @@ class ProxySnapshot:
     broken_ca_vars: tuple[tuple[str, str], ...] = ()  # (VAR_NAME, missing_path)
     gnome_proxy_mode: str = ""  # none | manual | auto | ""
     configured_mirrors: tuple[tuple[str, str], ...] = ()  # (source, host)
+    active_tun_interfaces: tuple[str, ...] = ()  # e.g. ("Meta", "mihomo", "singbox_tun")
     home_dir: Path = field(default_factory=Path.home)
 
     def to_dict(self) -> dict[str, Any]:
@@ -114,6 +115,7 @@ class ProxySnapshot:
             "broken_ca_vars": [{"var": k, "path": v} for k, v in self.broken_ca_vars],
             "gnome_proxy_mode": self.gnome_proxy_mode,
             "configured_mirrors": [{"source": s, "host": h} for s, h in self.configured_mirrors],
+            "active_tun_interfaces": list(self.active_tun_interfaces),
             "entries": [asdict(e) for e in self.entries],
         }
 

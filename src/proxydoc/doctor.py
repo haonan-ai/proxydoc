@@ -489,6 +489,51 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
                 )
             )
 
+    # PD021: Active proxy TUN interface (Clash/Mihomo/Sing-box) + explicit HTTP_PROXY env vars simultaneously set
+    if snapshot.active_tun_interfaces and snapshot.env_proxy_vars:
+        ifaces = ", ".join(snapshot.active_tun_interfaces[:3])
+        findings.append(
+            Finding(
+                code="PD021",
+                severity="INFO",
+                title_en=f"Proxy TUN interface active ({ifaces}) while explicit `HTTP_PROXY`/`ALL_PROXY` env vars are also exported",
+                title_zh=f"检测到 TUN 虚拟网卡（{ifaces}）已开启，同时终端仍导出了显式 `HTTP_PROXY`/`ALL_PROXY` 环境变量",
+                detail_en=(
+                    "Running TUN mode alongside shell proxy variables can cause double-routing, fake-IP DNS mismatches, "
+                    "or unexpected failures when switching off the HTTP port while leaving TUN on."
+                ),
+                detail_zh=(
+                    "同时开启 TUN 模式与环境变量代理可能触发二次绕路、Fake-IP DNS 错乱，或关闭系统代理端口后终端却继续报错。"
+                ),
+                suggestion_en='When relying on TUN mode, clear shell proxy vars cleanly: `eval "$(proxydoc env --clear)"`.',
+                suggestion_zh='若打算纯走 TUN 透明代理，建议清理终端代理变量：`eval "$(proxydoc env --clear)"`。',
+                category="tun",
+            )
+        )
+
+    # PD022: Docker systemd drop-in (`/etc/systemd/system/docker.service.d/*.conf`) points to a dead loopback port
+    dead_docker_sd = [e for e in snapshot.entries if e.tool == "docker-systemd" and e.is_loopback and e.reachable is False]
+    if dead_docker_sd:
+        srcs = ", ".join(sorted({e.source for e in dead_docker_sd}))
+        findings.append(
+            Finding(
+                code="PD022",
+                severity="ERROR",
+                title_en=f"Docker systemd drop-in proxy points to a DEAD local port ({srcs})",
+                title_zh=f"Docker systemd 代理配置文件指向已关闭的死端口（{srcs}）",
+                detail_en=(
+                    "`/etc/systemd/system/docker.service.d/*.conf` overrides `/etc/docker/daemon.json` and causes "
+                    "`docker pull` / `docker build` to fail with `proxyconnect tcp: dial tcp 127.0.0.1:...: connection refused`."
+                ),
+                detail_zh=(
+                    "`/etc/systemd/system/docker.service.d/*.conf` 会覆盖 `daemon.json`，残留死端口会导致 `docker pull` / `docker build` 持续报 `connection refused`。"
+                ),
+                suggestion_en=f"Update or remove `{srcs}`, then run `sudo systemctl daemon-reload && sudo systemctl restart docker`.",
+                suggestion_zh=f"请修改或删除 `{srcs}`，再执行 `sudo systemctl daemon-reload && sudo systemctl restart docker`。",
+                category="docker",
+            )
+        )
+
     if not findings:
         findings.append(
             Finding(

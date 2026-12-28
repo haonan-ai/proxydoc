@@ -418,6 +418,33 @@ class ProxyDocTests(unittest.TestCase):
             self.assertEqual(parsed["host"], "pypi.org")
             self.assertEqual(len(parsed["routes"]), 4)
 
+    def test_v070_tun_double_routing_and_docker_systemd_dropin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            home = Path(tmp) / "home"
+            home.mkdir(parents=True)
+            tun_dir = root / "sys/class/net/mihomo"
+            tun_dir.mkdir(parents=True)
+            (tun_dir / "operstate").write_text("unknown\n", encoding="utf-8")
+            sd_dir = root / "etc/systemd/system/docker.service.d"
+            sd_dir.mkdir(parents=True)
+            (sd_dir / "http-proxy.conf").write_text(
+                '[Service]\nEnvironment="HTTP_PROXY=http://127.0.0.1:7890" "HTTPS_PROXY=http://127.0.0.1:7890"\n',
+                encoding="utf-8",
+            )
+            snap = SystemProbe(
+                root_dir=root,
+                home_dir=home,
+                cwd=home,
+                env={"HTTP_PROXY": "http://127.0.0.1:7897", "NO_PROXY": "localhost,127.0.0.1"},
+                check_port=lambda _h, p: p == 7897,
+                run_cmd=lambda _c: (1, ""),
+            ).collect()
+            self.assertEqual(snap.active_tun_interfaces, ("mihomo",))
+            codes = {f.code for f in run_diagnostics(snap)}
+            self.assertIn("PD021", codes)
+            self.assertIn("PD022", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

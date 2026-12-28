@@ -2,6 +2,12 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.7.0] - 2026-12-28
+
+### Added
+- **Active TUN + explicit proxy double-routing check (`PD021`)**: Scans `/sys/class/net` (read-only, `< 0.1 ms`) for active proxy TUN interfaces (`Meta`, `mihomo`, `clash`, `singbox`, `utun`, `tun*`) coexisting with exported `HTTP_PROXY`/`ALL_PROXY` env vars.
+- **Docker `systemd` drop-in dead loopback proxy check (`PD022`)**: Scans `/etc/systemd/system/docker.service.d/*.conf` for stale `Environment="HTTP_PROXY=..."` rules pointing to closed loopback ports (which silently break `docker pull` even when `/etc/docker/daemon.json` is empty).
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

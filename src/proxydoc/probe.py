@@ -235,6 +235,45 @@ def parse_apt_proxy_conf(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def parse_docker_systemd_dropin(text: str) -> list[tuple[str, str]]:
+    """Parse `Environment="HTTP_PROXY=..."` proxy settings from Docker systemd drop-in `.conf` files."""
+    out: list[tuple[str, str]] = []
+    valid = {"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"}
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";")) or not s.lower().startswith("environment="):
+            continue
+        rhs = s.split("=", 1)[1].strip()
+        for m in re.finditer(r'([A-Za-z_][A-Za-z0-9_]*)=([^\s"]+)', rhs):
+            k, v = m.group(1), m.group(2).strip().strip('"').strip("'")
+            if k in valid and v:
+                out.append((k, v))
+    return out
+
+
+_PROXY_TUN_PREFIXES = ("mihomo", "clash", "meta", "singbox", "sing-box", "utun", "nekoray", "v2ray", "tun")
+
+
+def detect_proxy_tun_interfaces(sys_class_net: Path) -> tuple[str, ...]:
+    """Detect active proxy-like TUN virtual interfaces via `/sys/class/net` (read-only, <0.1ms)."""
+    if not _safe_is_dir(sys_class_net):
+        return ()
+    found: list[str] = []
+    try:
+        for child in sorted(sys_class_net.iterdir()):
+            name = child.name
+            low = name.lower()
+            if not any(low == p or low.startswith(p) for p in _PROXY_TUN_PREFIXES):
+                continue
+            # Ignore generic tailscale/docker/wg bridges; only flag proxy TUN interfaces that are up/unknown
+            oper = _safe_read_text(child / "operstate").strip().lower()
+            if oper in {"", "up", "unknown"}:
+                found.append(name)
+    except OSError:
+        return ()
+    return tuple(found)
+
+
 def parse_curlrc_proxies(text: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for line in text.splitlines():
@@ -597,6 +636,20 @@ class SystemProbe:
         for k, v in parse_ssh_proxy_commands(_safe_read_text(ssh_cfg)):
             entries.append(self._make_entry("ssh", k, v, str(ssh_cfg)))
 
+        # 12b. Docker systemd drop-in proxy files (`/etc/systemd/system/docker.service.d/*.conf`)
+        docker_dropin_dir = self._sys("/etc/systemd/system/docker.service.d")
+        if _safe_is_dir(docker_dropin_dir):
+            try:
+                for conf in sorted(docker_dropin_dir.glob("*.conf")):
+                    for k, v in parse_docker_systemd_dropin(_safe_read_text(conf)):
+                        entries.append(self._make_entry("docker-systemd", k, v, str(conf)))
+                        has_docker_daemon = True
+            except OSError:
+                pass
+
+        # 12c. Active proxy TUN interfaces (`/sys/class/net`)
+        active_tuns = detect_proxy_tun_interfaces(self._sys("/sys/class/net"))
+
         # 13. Domestic mirror URLs in env / pip.conf / .npmrc (for proxy hairpinning check)
         mirrors: list[tuple[str, str]] = []
         seen_mirrors: set[tuple[str, str]] = set()
@@ -663,5 +716,6 @@ class SystemProbe:
             broken_ca_vars=tuple(broken_ca),
             gnome_proxy_mode=gnome_mode,
             configured_mirrors=tuple(mirrors),
+            active_tun_interfaces=active_tuns,
             home_dir=self.home_dir,
         )

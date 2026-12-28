@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proxydoc"
-version = "0.6.0"
-description = "Zero-dependency developer proxy & localhost conflict doctor (20 read-only rules across env, git, pip/uv, npm, conda, Docker, apt, cargo, curl, SSH ProxyCommand, GNOME proxy, domestic mirrors, NO_PROXY syntax, WSL2 + dead loopback port fingerprinter + strict password redaction + safe shell/rollback fixer)."
+version = "0.7.0"
+description = "Zero-dependency developer proxy & localhost conflict doctor (22 read-only rules across 13 config stores incl. env, git, pip/uv, npm, conda, Docker daemon & systemd drop-ins, apt, cargo, curl, SSH ProxyCommand, GNOME proxy, TUN double-routing, domestic mirrors, NO_PROXY syntax, WSL2 + offline URL explain + dead loopback port fingerprinter + strict password redaction + safe shell/rollback fixer)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
