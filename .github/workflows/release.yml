@@ -56,8 +56,10 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: Stage only wheel & sdist for PyPI
+        run: mkdir -p pypi-dist && cp dist/*.whl dist/*.tar.gz pypi-dist/
       - name: Publish to PyPI (OIDC)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: dist/
+          packages-dir: pypi-dist/
           skip-existing: true
