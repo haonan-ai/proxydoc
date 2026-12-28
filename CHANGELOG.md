@@ -2,6 +2,11 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.6.0] - 2026-12-28
+
+### Added
+- **Offline per-tool URL routing explainer (`proxydoc explain <URL> [--json]`)**: Evaluates `NO_PROXY`, `~/.curlrc`, `pip.conf`, `.git/config`/`~/.gitconfig`, `.npmrc`, and process env **100% offline** to show exactly whether `curl`, `python/pip/uv`, `git`, and `npm/node` will go `DIRECT` or through a `live`/`DEAD` proxy — including flagging `NO_PROXY` CIDR entries that `curl` honors while Python `urllib`/`requests` silently ignores.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

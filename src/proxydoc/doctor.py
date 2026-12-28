@@ -503,6 +503,135 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
     return findings
 
 
+def _no_proxy_matches(host: str, no_proxy_val: str, *, supports_cidr: bool = False) -> str | None:
+    """Return the matching NO_PROXY token if `host` bypasses proxy, else None."""
+    import ipaddress
+
+    h = host.strip().lower().rstrip(".")
+    if not h or not no_proxy_val.strip():
+        return None
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(h)
+    except ValueError:
+        ip_obj = None
+
+    for raw in no_proxy_val.split(","):
+        tok = raw.strip().lower()
+        if not tok:
+            continue
+        if tok == "*":
+            return "*"
+        # Strip optional :port suffix in NO_PROXY entry
+        tok_host = tok.split(":", 1)[0] if (":" in tok and not tok.startswith("[") and "/" not in tok) else tok
+        if "/" in tok_host and supports_cidr and ip_obj is not None:
+            try:
+                if ip_obj in ipaddress.ip_network(tok_host, strict=False):
+                    return raw.strip()
+            except ValueError:
+                pass
+            continue
+        clean = tok_host.lstrip("*").lstrip(".")
+        if not clean:
+            continue
+        if h == clean or h.endswith("." + clean):
+            return raw.strip()
+    return None
+
+
+def explain_url_routing(snapshot: ProxySnapshot, url: str) -> dict[str, object]:
+    """Explain 100% offline how `curl`, `python/pip/uv`, `git`, and `npm` will route `url`."""
+    from urllib.parse import urlsplit
+
+    raw_url = url.strip()
+    probe_url = raw_url if "://" in raw_url else f"https://{raw_url}"
+    parsed = urlsplit(probe_url)
+    scheme = (parsed.scheme or "https").lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError(f"Could not parse hostname from URL: {url!r}")
+
+    no_proxy_val = snapshot.env_no_proxy.get("NO_PROXY") or snapshot.env_no_proxy.get("no_proxy") or ""
+
+    def _pick_env(keys: tuple[str, ...]) -> tuple[str, str] | None:
+        for k in keys:
+            if k in snapshot.env_proxy_vars:
+                return k, snapshot.env_proxy_vars[k]
+        return None
+
+    env_keys = (
+        ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+        if scheme == "https"
+        else ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
+    )
+    env_match = _pick_env(env_keys)
+
+    def _port_status_for_url(proxy_url: str) -> str:
+        for e in snapshot.entries:
+            if e.redacted_url == proxy_url and e.is_loopback and e.reachable is not None:
+                return "live" if e.reachable else "DEAD"
+        return "remote"
+
+    routes: list[dict[str, str]] = []
+
+    # 1. curl (supports CIDR NO_PROXY, prefers lowercase env, honors ~/.curlrc)
+    curl_rc = next((e for e in snapshot.entries if e.tool == "curl"), None)
+    curl_np = _no_proxy_matches(host, no_proxy_val, supports_cidr=True)
+    if curl_np:
+        routes.append({"tool": "curl", "decision": "DIRECT", "target": "", "status": "ok", "reason": f"NO_PROXY matched `{curl_np}`"})
+    elif curl_rc:
+        st = "DEAD" if (curl_rc.is_loopback and curl_rc.reachable is False) else ("live" if curl_rc.reachable else "remote")
+        routes.append({"tool": "curl", "decision": "PROXY", "target": curl_rc.redacted_url, "status": st, "reason": f"~/.curlrc ({curl_rc.source})"})
+    elif env_match:
+        routes.append({"tool": "curl", "decision": "PROXY", "target": env_match[1], "status": _port_status_for_url(env_match[1]), "reason": f"env `{env_match[0]}`"})
+    else:
+        routes.append({"tool": "curl", "decision": "DIRECT", "target": "", "status": "ok", "reason": "no proxy configured"})
+
+    # 2. python / pip / uv (does NOT support CIDR in urllib/requests!)
+    pip_cfg = next((e for e in snapshot.entries if e.tool == "pip"), None)
+    py_np = _no_proxy_matches(host, no_proxy_val, supports_cidr=False)
+    cidr_note = ""
+    if not py_np and _no_proxy_matches(host, no_proxy_val, supports_cidr=True):
+        cidr_note = " (WARN: CIDR in NO_PROXY ignored by Python urllib/requests!)"
+    if py_np:
+        routes.append({"tool": "python/pip/uv", "decision": "DIRECT", "target": "", "status": "ok", "reason": f"NO_PROXY matched `{py_np}`"})
+    elif pip_cfg:
+        st = "DEAD" if (pip_cfg.is_loopback and pip_cfg.reachable is False) else ("live" if pip_cfg.reachable else "remote")
+        routes.append({"tool": "python/pip/uv", "decision": "PROXY", "target": pip_cfg.redacted_url, "status": st, "reason": f"pip.conf ({pip_cfg.source}){cidr_note}"})
+    elif env_match:
+        routes.append({"tool": "python/pip/uv", "decision": "PROXY", "target": env_match[1], "status": _port_status_for_url(env_match[1]), "reason": f"env `{env_match[0]}`{cidr_note}"})
+    else:
+        routes.append({"tool": "python/pip/uv", "decision": "DIRECT", "target": "", "status": "ok", "reason": "no proxy configured"})
+
+    # 3. git (repo .git/config > ~/.gitconfig > env)
+    git_cfg = next((e for e in snapshot.entries if e.tool == "git-local"), None) or next(
+        (e for e in snapshot.entries if e.tool == "git-global"), None
+    )
+    if curl_np and not git_cfg:
+        routes.append({"tool": "git", "decision": "DIRECT", "target": "", "status": "ok", "reason": f"NO_PROXY matched `{curl_np}`"})
+    elif git_cfg:
+        st = "DEAD" if (git_cfg.is_loopback and git_cfg.reachable is False) else ("live" if git_cfg.reachable else "remote")
+        routes.append({"tool": "git", "decision": "PROXY", "target": git_cfg.redacted_url, "status": st, "reason": f"{git_cfg.tool} ({git_cfg.source})"})
+    elif env_match:
+        routes.append({"tool": "git", "decision": "PROXY", "target": env_match[1], "status": _port_status_for_url(env_match[1]), "reason": f"env `{env_match[0]}`"})
+    else:
+        routes.append({"tool": "git", "decision": "DIRECT", "target": "", "status": "ok", "reason": "no proxy configured"})
+
+    # 4. npm (.npmrc > env)
+    npm_cfg = next((e for e in snapshot.entries if e.tool == "npm"), None)
+    if py_np:
+        routes.append({"tool": "npm/node", "decision": "DIRECT", "target": "", "status": "ok", "reason": f"NO_PROXY matched `{py_np}`"})
+    elif npm_cfg:
+        st = "DEAD" if (npm_cfg.is_loopback and npm_cfg.reachable is False) else ("live" if npm_cfg.reachable else "remote")
+        routes.append({"tool": "npm/node", "decision": "PROXY", "target": npm_cfg.redacted_url, "status": st, "reason": f".npmrc ({npm_cfg.source})"})
+    elif env_match:
+        routes.append({"tool": "npm/node", "decision": "PROXY", "target": env_match[1], "status": _port_status_for_url(env_match[1]), "reason": f"env `{env_match[0]}`{cidr_note}"})
+    else:
+        routes.append({"tool": "npm/node", "decision": "DIRECT", "target": "", "status": "ok", "reason": "no proxy configured"})
+
+    return {"url": probe_url, "scheme": scheme, "host": host, "routes": routes}
+
+
 def render_doctor_report(snapshot: ProxySnapshot, findings: list[Finding], *, lang: str = "en") -> str:
     live_str = ", ".join(f"127.0.0.1:{p}" for p in snapshot.live_local_ports) or "none"
     lines = [

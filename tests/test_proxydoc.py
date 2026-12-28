@@ -382,6 +382,42 @@ class ProxyDocTests(unittest.TestCase):
             self.assertEqual(len(snaps), 1)
             self.assertEqual(snaps[0]["file_count"], 1)
 
+    def test_v060_offline_explain_url_routing_and_cidr_divergence(self) -> None:
+        from proxydoc.doctor import explain_url_routing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".gitconfig").write_text("[http]\n\tproxy = http://127.0.0.1:7890\n", encoding="utf-8")
+            snap = SystemProbe(
+                root_dir=home / "root",
+                home_dir=home,
+                cwd=home,
+                env={
+                    "HTTP_PROXY": "http://127.0.0.1:7897",
+                    "HTTPS_PROXY": "http://127.0.0.1:7897",
+                    "NO_PROXY": "localhost,127.0.0.1,10.0.0.0/8",
+                },
+                check_port=lambda _h, p: p == 7897,
+                run_cmd=lambda _c: (1, ""),
+            ).collect()
+
+            p_cidr = explain_url_routing(snap, "http://10.1.2.3:8080/api")
+            routes = p_cidr["routes"]
+            assert isinstance(routes, list)
+            by_tool = {r["tool"]: r for r in routes}
+            self.assertEqual(by_tool["curl"]["decision"], "DIRECT")
+            self.assertEqual(by_tool["python/pip/uv"]["decision"], "PROXY")
+            self.assertIn("CIDR", by_tool["python/pip/uv"]["reason"])
+            self.assertEqual(by_tool["git"]["status"], "DEAD")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["explain", "https://pypi.org/simple", "--json"])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertEqual(parsed["host"], "pypi.org")
+            self.assertEqual(len(parsed["routes"]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,7 @@ import json
 import os
 import re
 import shlex
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -181,7 +181,7 @@ def apply_cleanup(actions: list[FileCleanupAction], *, home_dir: Path) -> dict[s
     if not actions:
         return {"applied": False, "files_written": 0, "snapshot_id": None}
 
-    snap_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    snap_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     snap_dir = _backup_root(home_dir) / snap_id
     files_dir = snap_dir / "files"
     files_dir.mkdir(parents=True, exist_ok=True)

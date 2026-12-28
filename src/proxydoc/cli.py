@@ -8,6 +8,7 @@ from pathlib import Path
 
 from proxydoc import __version__
 from proxydoc.doctor import (
+    explain_url_routing,
     render_doctor_html,
     render_doctor_markdown,
     render_doctor_report,
@@ -64,6 +65,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pl.add_argument("--port", type=int, action="append", default=None, help="Specific loopback port(s) to probe (default: common proxy ports)")
     p_pl.add_argument("--json", action="store_true", help="Output structured JSON")
     p_pl.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
+
+    p_ex = sub.add_parser("explain", help="Explain offline (zero network) how curl, python/pip/uv, git, and npm route a URL.")
+    p_ex.add_argument("url", help="Target URL or hostname (e.g. https://pypi.org/simple or http://127.0.0.1:8000)")
+    p_ex.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_ex.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
 
     return p
 
@@ -172,6 +178,24 @@ def main(argv: list[str] | None = None) -> int:
                 f"已从备份 {res['snapshot_id']} 完整还原 {res['restored_files']} 个文件。",
             )
         )
+        return 0
+
+    if args.cmd == "explain":
+        snap = SystemProbe().collect()
+        try:
+            plan = explain_url_routing(snap, args.url)
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return 1
+        if args.json:
+            print(json.dumps(plan, indent=2, ensure_ascii=False))
+            return 0
+        print(pick(lang, f"Offline routing plan for: {plan['url']}", f"离线路由解析结果：{plan['url']}"))
+        routes = plan["routes"]
+        if isinstance(routes, list):
+            for r in routes:
+                tgt = f" -> {r['target']} [{r['status']}]" if r["target"] else ""
+                print(f"  {r['tool']:14s} : {r['decision']:6s}{tgt}  ({r['reason']})")
         return 0
 
     if args.cmd == "probe-local":
