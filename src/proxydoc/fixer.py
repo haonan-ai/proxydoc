@@ -21,18 +21,22 @@ def render_shell_env_snippet(
     *,
     mode: str,  # "clear" | "use" | "fix-noproxy"
     proxy_url: str = "",
-    shell: str = "sh",  # "sh" | "fish"
+    shell: str = "sh",  # "sh" | "fish" | "powershell"
 ) -> str:
     """Render eval-safe shell commands to clear, synchronize, or fix NO_PROXY in the active terminal."""
     if mode == "clear":
         keys = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "PIP_PROXY")
         if shell == "fish":
             return "\n".join(f"set -e {k}" for k in keys) + "\n"
+        if shell == "powershell":
+            return "\n".join(f"Remove-Item Env:{k} -ErrorAction SilentlyContinue" for k in keys) + "\n"
         return f"unset {' '.join(keys)}\n"
 
     if mode == "fix-noproxy":
         if shell == "fish":
             return f"set -gx no_proxy {shlex.quote(DEFAULT_NO_PROXY)}\nset -gx NO_PROXY {shlex.quote(DEFAULT_NO_PROXY)}\n"
+        if shell == "powershell":
+            return f'$env:no_proxy = "{DEFAULT_NO_PROXY}"\n$env:NO_PROXY = "{DEFAULT_NO_PROXY}"\n'
         return f"export no_proxy={shlex.quote(DEFAULT_NO_PROXY)}\nexport NO_PROXY={shlex.quote(DEFAULT_NO_PROXY)}\n"
 
     if mode == "use":
@@ -51,6 +55,18 @@ def render_shell_env_snippet(
                 f"set -e ALL_PROXY\n"
                 f"set -gx no_proxy {q_np}\n"
                 f"set -gx NO_PROXY {q_np}\n"
+            )
+        if shell == "powershell":
+            ps_url = url.replace('"', '`"')
+            return (
+                f'$env:http_proxy = "{ps_url}"\n'
+                f'$env:https_proxy = "{ps_url}"\n'
+                f'$env:HTTP_PROXY = "{ps_url}"\n'
+                f'$env:HTTPS_PROXY = "{ps_url}"\n'
+                "Remove-Item Env:all_proxy -ErrorAction SilentlyContinue\n"
+                "Remove-Item Env:ALL_PROXY -ErrorAction SilentlyContinue\n"
+                f'$env:no_proxy = "{DEFAULT_NO_PROXY}"\n'
+                f'$env:NO_PROXY = "{DEFAULT_NO_PROXY}"\n'
             )
         return (
             f"export http_proxy={q_url}\n"
@@ -192,6 +208,30 @@ def apply_cleanup(actions: list[FileCleanupAction], *, home_dir: Path) -> dict[s
         os.replace(tmp, act.target_path)
 
     return {"applied": True, "files_written": len(actions), "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
+
+
+def list_snapshots(*, home_dir: Path) -> list[dict[str, Any]]:
+    """List available SHA-256 backup snapshots newest-first."""
+    root = _backup_root(home_dir)
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for p in sorted(root.iterdir(), reverse=True):
+        mf = p / "manifest.json"
+        if not p.is_dir() or not mf.is_file():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        out.append(
+            {
+                "snapshot_id": str(data.get("snapshot_id", p.name)),
+                "created_at": str(data.get("created_at", p.name)),
+                "file_count": len(data.get("files") or []),
+            }
+        )
+    return out
 
 
 def restore_snapshot(snapshot_id: str, *, home_dir: Path) -> dict[str, Any]:

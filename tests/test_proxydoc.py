@@ -354,6 +354,34 @@ class ProxyDocTests(unittest.TestCase):
             self.assertNotIn("PD019", clean_codes)
             self.assertNotIn("PD020", clean_codes)
 
+    def test_v050_powershell_env_and_list_snapshots(self) -> None:
+        from proxydoc.fixer import list_snapshots
+
+        ps_use = render_shell_env_snippet(mode="use", proxy_url="127.0.0.1:7897", shell="powershell")
+        self.assertIn('$env:HTTP_PROXY = "http://127.0.0.1:7897"', ps_use)
+        self.assertIn('$env:NO_PROXY = "localhost,127.0.0.1,::1,.local"', ps_use)
+        ps_clr = render_shell_env_snippet(mode="clear", shell="powershell")
+        self.assertIn("Remove-Item Env:HTTP_PROXY", ps_clr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.assertEqual(list_snapshots(home_dir=home), [])
+            gc = home / ".gitconfig"
+            gc.write_text("[http]\n\tproxy = http://127.0.0.1:7890\n", encoding="utf-8")
+            snap = SystemProbe(
+                root_dir=home / "root",
+                home_dir=home,
+                cwd=home,
+                env={},
+                check_port=lambda _h, _p: False,
+                run_cmd=lambda _c: (1, ""),
+            ).collect()
+            acts = plan_dead_cleanup(snap)
+            apply_cleanup(acts, home_dir=home)
+            snaps = list_snapshots(home_dir=home)
+            self.assertEqual(len(snaps), 1)
+            self.assertEqual(snaps[0]["file_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

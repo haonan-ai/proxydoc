@@ -2,6 +2,13 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.5.0] - 2026-12-28
+
+### Added
+- **PowerShell shell export support (`proxydoc env --shell powershell`)**: Emits clean `$env:HTTP_PROXY` / `Remove-Item Env:*` snippets for Windows & WSL2 workflows alongside `sh` and `fish`.
+- **Auto-detecting live proxy env helper (`proxydoc env --auto`)**: Probes loopback ports via `probe-local` and automatically emits synchronized lowercase/UPPERCASE + `NO_PROXY` exports for the first live local proxy listener.
+- **Backup snapshot listing (`proxydoc restore --list [--json]`)**: Matches `imedoc` / `crispdesk` / `weightsweep` rollback UX parity.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

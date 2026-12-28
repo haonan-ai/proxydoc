@@ -15,6 +15,7 @@ from proxydoc.doctor import (
 )
 from proxydoc.fixer import (
     apply_cleanup,
+    list_snapshots,
     plan_dead_cleanup,
     render_cleanup_diff,
     render_shell_env_snippet,
@@ -35,25 +36,28 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = p.add_subparsers(dest="cmd")
 
-    p_doc = sub.add_parser("doctor", help="Run read-only 16-rule proxy & localhost conflict check.")
+    p_doc = sub.add_parser("doctor", help="Run read-only 20-rule proxy & localhost conflict check.")
     p_doc.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
     p_doc.add_argument("--json", action="store_true", help="Output redacted JSON report")
     p_doc.add_argument("--markdown", "--md", action="store_true", help="Output GitHub-Flavored Markdown table")
     p_doc.add_argument("--html", default="", help="Write self-contained offline HTML report to PATH")
 
     p_env = sub.add_parser("env", help="Print eval-ready shell exports/unsets (never mutates files).")
-    p_env.add_argument("--shell", choices=("sh", "fish"), default="sh", help="Shell syntax (sh|fish)")
+    p_env.add_argument("--shell", choices=("sh", "fish", "powershell"), default="sh", help="Shell syntax (sh|fish|powershell)")
     grp = p_env.add_mutually_exclusive_group(required=True)
     grp.add_argument("--clear", action="store_true", help="Print unset commands for all proxy env vars")
     grp.add_argument("--use", default="", help="Print synchronized lowercase+UPPERCASE exports + NO_PROXY for URL")
+    grp.add_argument("--auto", action="store_true", help="Auto-detect the first live local loopback proxy port and print exports")
     grp.add_argument("--fix-noproxy", action="store_true", help="Print clean localhost/127.0.0.1 NO_PROXY exports")
 
     p_fix = sub.add_parser("fix", help="Clean dead loopback proxy entries from user-local git/npm/curl configs with SHA-256 backup.")
     p_fix.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
     p_fix.add_argument("--dry-run", action="store_true", help="Preview unified diffs without modifying files")
 
-    p_rst = sub.add_parser("restore", help="Restore a previous SHA-256 backup snapshot.")
+    p_rst = sub.add_parser("restore", help="List or restore a previous SHA-256 backup snapshot.")
     p_rst.add_argument("snapshot_id", nargs="?", default="latest", help="Snapshot ID or 'latest'")
+    p_rst.add_argument("--list", action="store_true", help="List available backup snapshots")
+    p_rst.add_argument("--json", action="store_true", help="Output snapshot list as JSON")
     p_rst.add_argument("--lang", choices=("en", "zh"), default=None, help="Output language (en|zh)")
 
     p_pl = sub.add_parser("probe-local", help="Safely fingerprint local 127.0.0.1 proxy ports (HTTP vs SOCKS5 vs mixed, zero outbound traffic).")
@@ -106,6 +110,15 @@ def main(argv: list[str] | None = None) -> int:
             print(render_shell_env_snippet(mode="clear", shell=args.shell), end="")
         elif args.fix_noproxy:
             print(render_shell_env_snippet(mode="fix-noproxy", shell=args.shell), end="")
+        elif args.auto:
+            live = [fingerprint_loopback_port(p) for p in COMMON_LOCAL_PROXY_PORTS]
+            chosen = next((r for r in live if r["open"]), None)
+            if chosen is None:
+                print("# No live local loopback proxy port detected (127.0.0.1).")
+                return 1
+            scheme = "socks5" if chosen["kind"] == "socks5" else "http"
+            url = f"{scheme}://127.0.0.1:{chosen['port']}"
+            print(render_shell_env_snippet(mode="use", proxy_url=url, shell=args.shell), end="")
         else:
             print(render_shell_env_snippet(mode="use", proxy_url=args.use, shell=args.shell), end="")
         return 0
@@ -137,6 +150,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "restore":
+        if args.list:
+            snaps = list_snapshots(home_dir=Path.home())
+            if args.json:
+                print(json.dumps(snaps, indent=2, ensure_ascii=False))
+            elif not snaps:
+                print(pick(lang, "No proxydoc backup snapshots found.", "暂无 proxydoc 备份快照。"))
+            else:
+                for s in snaps:
+                    print(f"  {s['snapshot_id']}  |  {s['file_count']} file(s)")
+            return 0
         try:
             res = restore_snapshot(args.snapshot_id, home_dir=Path.home())
         except (FileNotFoundError, ValueError) as exc:
