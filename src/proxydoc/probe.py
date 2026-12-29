@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,89 @@ def _safe_read_text(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return ""
+
+
+def parse_wgetrc_proxies(text: str) -> list[tuple[str, str]]:
+    """Parse `http_proxy = ...` / `https_proxy = ...` / `ftp_proxy = ...` from `~/.wgetrc`."""
+    out: list[tuple[str, str]] = []
+    use_proxy = True
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        key = k.strip().lower()
+        val = v.strip().strip('"').strip("'")
+        if key == "use_proxy" and val.lower() in {"off", "0", "false", "no"}:
+            use_proxy = False
+        elif key in {"http_proxy", "https_proxy", "ftp_proxy"} and val:
+            out.append((key, val))
+    return out if use_proxy else []
+
+
+def parse_gradle_properties_proxies(text: str) -> list[tuple[str, str]]:
+    """Parse `systemProp.{http,https}.proxyHost/Port` from `~/.gradle/gradle.properties`."""
+    props: dict[str, str] = {}
+    for raw in text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or s.startswith("!"):
+            continue
+        if "=" in s:
+            k, v = s.split("=", 1)
+        elif ":" in s:
+            k, v = s.split(":", 1)
+        else:
+            continue
+        props[k.strip()] = v.strip()
+
+    out: list[tuple[str, str]] = []
+    for proto in ("http", "https", "socks"):
+        host = props.get(f"systemProp.{proto}.proxyHost", "").strip()
+        port = props.get(f"systemProp.{proto}.proxyPort", "").strip()
+        if not host:
+            continue
+        user = props.get(f"systemProp.{proto}.proxyUser", "").strip()
+        pwd = props.get(f"systemProp.{proto}.proxyPassword", "").strip()
+        auth = f"{user}:{pwd}@" if user and pwd else (f"{user}@" if user else "")
+        scheme = "socks5" if proto == "socks" else "http"
+        url = f"{scheme}://{auth}{host}:{port}" if port else f"{scheme}://{auth}{host}"
+        out.append((f"systemProp.{proto}.proxy", url))
+    return out
+
+
+def parse_maven_settings_proxies(text: str) -> list[tuple[str, str]]:
+    """Parse active `<proxy>` entries from `~/.m2/settings.xml`."""
+    if not text.strip():
+        return []
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return []
+
+    def _local_tag(el: ET.Element) -> str:
+        return el.tag.rsplit("}", 1)[-1].lower()
+
+    out: list[tuple[str, str]] = []
+    for elem in root.iter():
+        if _local_tag(elem) != "proxy":
+            continue
+        fields: dict[str, str] = {}
+        for child in elem:
+            fields[_local_tag(child)] = (child.text or "").strip()
+        if fields.get("active", "true").lower() == "false":
+            continue
+        host = fields.get("host", "")
+        if not host:
+            continue
+        proto = fields.get("protocol", "http").lower() or "http"
+        port = fields.get("port", "")
+        user = fields.get("username", "")
+        pwd = fields.get("password", "")
+        auth = f"{user}:{pwd}@" if user and pwd else (f"{user}@" if user else "")
+        pid = fields.get("id", proto)
+        url = f"{proto}://{auth}{host}:{port}" if port else f"{proto}://{auth}{host}"
+        out.append((f"maven:{pid}", url))
+    return out
 
 
 def default_check_loopback_port(host: str, port: int) -> bool:
@@ -626,6 +710,19 @@ class SystemProbe:
         curlrc = self.home_dir / ".curlrc"
         for k, v in parse_curlrc_proxies(_safe_read_text(curlrc)):
             entries.append(self._make_entry("curl", k, v, str(curlrc)))
+
+        # 10b. Wget (`~/.wgetrc`)
+        wgetrc = self.home_dir / ".wgetrc"
+        for k, v in parse_wgetrc_proxies(_safe_read_text(wgetrc)):
+            entries.append(self._make_entry("wget", k, v, str(wgetrc)))
+
+        # 10c. Gradle (`~/.gradle/gradle.properties`) & Maven (`~/.m2/settings.xml`)
+        gradle_props = self.home_dir / ".gradle/gradle.properties"
+        for k, v in parse_gradle_properties_proxies(_safe_read_text(gradle_props)):
+            entries.append(self._make_entry("gradle", k, v, str(gradle_props)))
+        maven_xml = self.home_dir / ".m2/settings.xml"
+        for k, v in parse_maven_settings_proxies(_safe_read_text(maven_xml)):
+            entries.append(self._make_entry("maven", k, v, str(maven_xml)))
 
         # 11. GNOME Desktop System Proxy (gsettings)
         gnome_mode, gnome_entries = self._collect_gnome_proxy_entries()

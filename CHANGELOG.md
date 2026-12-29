@@ -2,6 +2,11 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.8.0] - 2026-12-29
+
+### Added
+- **Expanded config store coverage (`13 → 16` stores) & `PD023` (wget/Gradle/Maven dead proxy check)**: Added read-only parsers for `~/.wgetrc`, `~/.gradle/gradle.properties` (`systemProp.{http,https,socks}.proxyHost/Port/User/Password`), and `~/.m2/settings.xml` (`<proxies><proxy>`), with automatic plaintext credential redaction (`PD012`) and dead loopback port alerting (`PD023`).
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

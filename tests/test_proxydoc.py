@@ -445,6 +445,44 @@ class ProxyDocTests(unittest.TestCase):
             self.assertIn("PD021", codes)
             self.assertIn("PD022", codes)
 
+    def test_v080_wget_gradle_maven_parsers_and_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            home = Path(tmp) / "home"
+            (home / ".gradle").mkdir(parents=True)
+            (home / ".m2").mkdir(parents=True)
+            (home / ".wgetrc").write_text("use_proxy = on\nhttps_proxy = http://127.0.0.1:7890\n", encoding="utf-8")
+            (home / ".gradle/gradle.properties").write_text(
+                "systemProp.https.proxyHost=127.0.0.1\n"
+                "systemProp.https.proxyPort=7890\n"
+                "systemProp.https.proxyUser=dev\n"
+                "systemProp.https.proxyPassword=TOPSECRET_GRADLE_PWD\n",
+                encoding="utf-8",
+            )
+            (home / ".m2/settings.xml").write_text(
+                "<settings><proxies><proxy><id>local</id><active>true</active><protocol>http</protocol>"
+                "<host>127.0.0.1</host><port>7890</port><username>mvn</username><password>TOPSECRET_MVN_PWD</password>"
+                "</proxy></proxies></settings>\n",
+                encoding="utf-8",
+            )
+            snap = SystemProbe(
+                root_dir=root,
+                home_dir=home,
+                cwd=home,
+                env={},
+                check_port=lambda _h, _p: False,
+                run_cmd=lambda _c: (1, ""),
+            ).collect()
+            tools = {e.tool for e in snap.entries}
+            self.assertTrue({"wget", "gradle", "maven"}.issubset(tools))
+            # Passwords must NEVER leak into redacted URLs
+            joined = " ".join(e.redacted_url for e in snap.entries)
+            self.assertNotIn("TOPSECRET_GRADLE_PWD", joined)
+            self.assertNotIn("TOPSECRET_MVN_PWD", joined)
+            codes = {f.code for f in run_diagnostics(snap)}
+            self.assertIn("PD012", codes)
+            self.assertIn("PD023", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

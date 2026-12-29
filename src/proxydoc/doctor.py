@@ -534,6 +534,32 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
             )
         )
 
+    # PD023: Stale dead loopback proxy in ~/.wgetrc, ~/.gradle/gradle.properties, or ~/.m2/settings.xml
+    dead_build_wget = [
+        e for e in snapshot.entries if e.tool in {"wget", "gradle", "maven"} and e.is_loopback and e.reachable is False
+    ]
+    if dead_build_wget:
+        srcs = ", ".join(sorted({e.source for e in dead_build_wget}))
+        desc = ", ".join(f"{e.tool}({e.redacted_url})" for e in dead_build_wget[:3])
+        findings.append(
+            Finding(
+                code="PD023",
+                severity="ERROR",
+                title_en=f"Stale dead local proxy in build/CLI tool config ({desc})",
+                title_zh=f"构建/下载工具配置中存在失效死端口代理（{desc}）",
+                detail_en=(
+                    f"Detected closed loopback proxy entries in `{srcs}`. Even when terminal `env` and `curl` work cleanly, "
+                    "`wget`, `./gradlew`, or `mvn` will keep failing against the dead port."
+                ),
+                detail_zh=(
+                    f"在 `{srcs}` 中检测到指向死端口的代理配置；即使当前终端环境变量与 `curl` 都正常，`wget` / Gradle / Maven 仍会持续连接失败。"
+                ),
+                suggestion_en=f"Update the port or remove the stale proxy block inside `{srcs}`.",
+                suggestion_zh=f"请更新 `{srcs}` 中的端口号，或清理过时的代理配置段落。",
+                category="build_tools",
+            )
+        )
+
     if not findings:
         findings.append(
             Finding(
