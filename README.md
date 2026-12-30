@@ -5,7 +5,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](pyproject.toml)
 
-**Zero-dependency developer proxy & localhost conflict doctor (`Linux`, `macOS`, `WSL2`) — audits 11 tool configs in 30 ms, catches dead loopback ports & `NO_PROXY` 502 traps, strictly redacts passwords, and cleans stale user configs with SHA-256 rollback.**
+**Zero-dependency developer proxy & localhost conflict doctor (`Linux`, `macOS`, `WSL2`) — audits 17 config stores in 30 ms (24 rules), explains URL routing offline, fingerprints live loopback HTTP/SOCKS5 ports, strictly redacts passwords, and cleans stale user configs with SHA-256 rollback.**
 
 [简体中文文档 (README_ZH.md)](README_ZH.md) · [Linux Day-1 Suite: `imedoc`](https://github.com/haonan-ai/imedoc) · [`crispdesk`](https://github.com/haonan-ai/crispdesk) · [`dualbootdoc`](https://github.com/haonan-ai/dualbootdoc)
 
@@ -30,19 +30,23 @@ Every developer behind a local proxy (Clash, v2ray, SSH tunnel) or corporate pro
 > Requires **Python 3.10+** (zero third-party pip dependencies).
 
 ```bash
-# 1. Instant read-only 20-rule proxy conflict check (touches nothing)
+# 1. Instant read-only 24-rule proxy conflict check across 17 config stores (touches nothing)
 uvx proxydoc doctor
 
-# 2. Export redacted Markdown or offline HTML report
+# 2. Offline URL routing trace (why does curl / pip / git / Ollama hit or bypass a proxy?)
+uvx proxydoc explain https://pypi.org/simple/
+uvx proxydoc explain http://127.0.0.1:11434
+
+# 3. Export redacted Markdown or offline HTML report
 uvx proxydoc doctor --markdown
 uvx proxydoc doctor --html ./proxy-report.html
 
-# 3. Fix current terminal env cleanly (clear, sync, or fix NO_PROXY)
+# 4. Fix current terminal env cleanly (clear, sync, or fix NO_PROXY)
 eval "$(uvx proxydoc env --clear)"
 eval "$(uvx proxydoc env --use http://127.0.0.1:7897)"
 eval "$(uvx proxydoc env --fix-noproxy)"
 
-# 4. Preview & clean dead loopback proxy lines in ~/.gitconfig, ~/.npmrc, ~/.curlrc (with SHA-256 rollback)
+# 5. Preview & clean dead loopback proxy lines in ~/.gitconfig, ~/.npmrc, ~/.curlrc (with SHA-256 rollback)
 uvx proxydoc fix --dry-run
 uvx proxydoc fix
 uvx proxydoc restore latest
@@ -50,7 +54,7 @@ uvx proxydoc restore latest
 
 ---
 
-## 20 Diagnostic Rules (`PD001`–`PD020`)
+## 24 Diagnostic Rules (`PD001`–`PD024`)
 
 | Code | Category | What it detects |
 | :--- | :---: | :--- |
@@ -74,6 +78,10 @@ uvx proxydoc restore latest
 | `PD018` | SSH | `~/.ssh/config` `ProxyCommand` pointing to a dead loopback proxy port |
 | `PD019` | Mirror | Domestic PyPI/npm/HF mirror routed through active proxy without `NO_PROXY` exemption |
 | `PD020` | NO_PROXY | Non-portable `NO_PROXY` syntax (spaces after commas, CIDR subnets, or `*.` wildcards) |
+| `PD021` | TUN | Proxy TUN interface active alongside explicit `HTTP_PROXY`/`ALL_PROXY` env vars (double-routing) |
+| `PD022` | Docker | Docker systemd drop-in proxy points to a dead local port |
+| `PD023` | Build/CLI | Stale dead local proxy in `wgetrc`, Gradle (`gradle.properties`), or Maven (`settings.xml`) |
+| `PD024` | Security | TLS certificate verification globally disabled (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `git sslVerify=false`, etc.) |
 
 ## License
 
