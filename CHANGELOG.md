@@ -2,6 +2,12 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.9.0] - 2026-12-30
+
+### Added
+- **`~/.config/uv/uv.toml` & `/etc/uv/uv.toml` domestic mirror hairpinning detection (`PD019`)**: Parses `uv` TOML index configs alongside `pip.conf`, `.npmrc`, and `UV_DEFAULT_INDEX`/`HF_ENDPOINT` so `uv` mirror traffic routed through overseas proxies without `NO_PROXY` exemptions is caught automatically.
+- **Globally disabled TLS verification detector (`PD024`)**: Flags `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `GIT_SSL_NO_VERIFY=true`, and `http.sslVerify = false` in `~/.gitconfig` / `.git/config` left behind after proxy troubleshooting.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

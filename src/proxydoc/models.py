@@ -100,6 +100,7 @@ class ProxySnapshot:
     gnome_proxy_mode: str = ""  # none | manual | auto | ""
     configured_mirrors: tuple[tuple[str, str], ...] = ()  # (source, host)
     active_tun_interfaces: tuple[str, ...] = ()  # e.g. ("Meta", "mihomo", "singbox_tun")
+    insecure_tls_settings: tuple[str, ...] = ()  # e.g. ("env:NODE_TLS_REJECT_UNAUTHORIZED=0", "git:sslVerify=false")
     home_dir: Path = field(default_factory=Path.home)
 
     def to_dict(self) -> dict[str, Any]:
@@ -116,6 +117,7 @@ class ProxySnapshot:
             "gnome_proxy_mode": self.gnome_proxy_mode,
             "configured_mirrors": [{"source": s, "host": h} for s, h in self.configured_mirrors],
             "active_tun_interfaces": list(self.active_tun_interfaces),
+            "insecure_tls_settings": list(self.insecure_tls_settings),
             "entries": [asdict(e) for e in self.entries],
         }
 

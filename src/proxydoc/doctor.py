@@ -560,6 +560,29 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
             )
         )
 
+    # PD024: TLS certificate verification disabled globally in env or Git config
+    if snapshot.insecure_tls_settings:
+        items = ", ".join(snapshot.insecure_tls_settings[:4])
+        findings.append(
+            Finding(
+                code="PD024",
+                severity="WARN",
+                title_en=f"TLS certificate verification is globally disabled ({items})",
+                title_zh=f"检测到全局关闭了 TLS 证书校验（{items}）",
+                detail_en=(
+                    "Disabling TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `GIT_SSL_NO_VERIFY=true`, `http.sslVerify=false`) "
+                    "as a quick proxy workaround silently exposes package installs and credentials to MITM attacks."
+                ),
+                detail_zh=(
+                    "排障代理证书时临时关闭 `NODE_TLS_REJECT_UNAUTHORIZED=0` / `GIT_SSL_NO_VERIFY` / `http.sslVerify=false` 若忘记恢复，"
+                    "会导致所有包拉取与凭据传输暴露在中间人劫持风险下。"
+                ),
+                suggestion_en="Re-enable TLS verification and trust your proxy CA properly via `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` / `git config --global http.sslCAInfo`.",
+                suggestion_zh="请恢复 TLS 校验，改用 `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` / `git config --global http.sslCAInfo` 正确信任企业或代理 CA 证书。",
+                category="security",
+            )
+        )
+
     if not findings:
         findings.append(
             Finding(

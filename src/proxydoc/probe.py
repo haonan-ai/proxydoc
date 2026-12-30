@@ -776,6 +776,24 @@ class SystemProbe:
                 s = ln.strip()
                 if s.lower().startswith("registry="):
                     _add_mirror(str(npm_p), s.split("=", 1)[1])
+        for uv_p in (self.home_dir / ".config/uv/uv.toml", self._sys("/etc/uv/uv.toml")):
+            utxt = _safe_read_text(uv_p)
+            if utxt:
+                for m_url in re.findall(r'(?:index-url|url)\s*=\s*["\']([^"\']+)["\']', utxt):
+                    _add_mirror(str(uv_p), m_url)
+
+        # 13b. Permanently disabled TLS verification footguns (env / ~/.gitconfig / .git/config)
+        insecure_tls: list[str] = []
+        if self.env.get("NODE_TLS_REJECT_UNAUTHORIZED", "").strip() == "0":
+            insecure_tls.append("env:NODE_TLS_REJECT_UNAUTHORIZED=0")
+        if self.env.get("PYTHONHTTPSVERIFY", "").strip() == "0":
+            insecure_tls.append("env:PYTHONHTTPSVERIFY=0")
+        if self.env.get("GIT_SSL_NO_VERIFY", "").strip().lower() in {"1", "true", "yes"}:
+            insecure_tls.append(f"env:GIT_SSL_NO_VERIFY={self.env['GIT_SSL_NO_VERIFY'].strip()}")
+        for gpath in (self.home_dir / ".gitconfig", self.cwd / ".git/config"):
+            gtxt = _safe_read_text(gpath)
+            if gtxt and re.search(r"^\s*sslverify\s*=\s*(?:false|0|no)\b", gtxt, re.I | re.M):
+                insecure_tls.append(f"{gpath}:http.sslVerify=false")
 
         # 14. Scan common local loopback proxy ports (127.0.0.1 only, zero outbound internet)
         live_ports = tuple(p for p in COMMON_LOCAL_PROXY_PORTS if self._is_port_live("127.0.0.1", p))
@@ -814,5 +832,6 @@ class SystemProbe:
             gnome_proxy_mode=gnome_mode,
             configured_mirrors=tuple(mirrors),
             active_tun_interfaces=active_tuns,
+            insecure_tls_settings=tuple(insecure_tls),
             home_dir=self.home_dir,
         )
