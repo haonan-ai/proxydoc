@@ -812,6 +812,8 @@ class SystemProbe:
             if self.pysocks_override is not None
             else (importlib.util.find_spec("socks") is not None)
         )
+        httpx_inst = importlib.util.find_spec("httpx") is not None if self.root_dir == Path("/") else False
+        socksio_inst = importlib.util.find_spec("socksio") is not None if self.root_dir == Path("/") else False
         docker_inst = (
             self.docker_installed_override
             if self.docker_installed_override is not None
@@ -826,6 +828,8 @@ class SystemProbe:
             entries=entries,
             live_local_ports=live_ports,
             pysocks_installed=pysocks,
+            httpx_installed=httpx_inst,
+            socksio_installed=socksio_inst,
             docker_installed=docker_inst,
             has_docker_daemon_proxy=has_docker_daemon,
             broken_ca_vars=tuple(broken_ca),

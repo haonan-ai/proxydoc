@@ -2,6 +2,12 @@
 
 All notable changes to `proxydoc` will be documented in this file.
 
+## [0.10.0] - 2026-12-31
+
+### Added
+- **`socks5://` local DNS leak check (`PD025`)**: Flags `socks5://` entries that resolve hostnames locally before tunneling, recommending `socks5h://` (or mixed-port `http://`) for remote proxy DNS resolution.
+- **`httpx` + SOCKS proxy missing `socksio` crash check (`PD026`)**: Detects active `ALL_PROXY`/`HTTPS_PROXY=socks5*` when `httpx` is installed without `socksio`, catching the #1 `openai`/`anthropic`/`httpx` SDK startup `ImportError` ahead of time.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

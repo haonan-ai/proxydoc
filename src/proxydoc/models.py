@@ -94,6 +94,8 @@ class ProxySnapshot:
     entries: list[ProxyEntry] = field(default_factory=list)
     live_local_ports: tuple[int, ...] = ()
     pysocks_installed: bool = False
+    httpx_installed: bool = False
+    socksio_installed: bool = False
     docker_installed: bool = False
     has_docker_daemon_proxy: bool = False
     broken_ca_vars: tuple[tuple[str, str], ...] = ()  # (VAR_NAME, missing_path)
@@ -111,6 +113,8 @@ class ProxySnapshot:
             "env_no_proxy": dict(self.env_no_proxy),
             "live_local_ports": list(self.live_local_ports),
             "pysocks_installed": self.pysocks_installed,
+            "httpx_installed": self.httpx_installed,
+            "socksio_installed": self.socksio_installed,
             "docker_installed": self.docker_installed,
             "has_docker_daemon_proxy": self.has_docker_daemon_proxy,
             "broken_ca_vars": [{"var": k, "path": v} for k, v in self.broken_ca_vars],

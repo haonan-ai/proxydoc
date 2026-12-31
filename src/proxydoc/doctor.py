@@ -583,6 +583,52 @@ def run_diagnostics(snapshot: ProxySnapshot) -> list[Finding]:
             )
         )
 
+    # PD025: `socks5://` (local DNS resolution) instead of `socks5h://` (remote proxy DNS)
+    plain_socks5 = [e for e in snapshot.entries if e.scheme == "socks5"]
+    if plain_socks5:
+        keys = ", ".join(sorted({f"{e.tool}:{e.key}" for e in plain_socks5})[:4])
+        findings.append(
+            Finding(
+                code="PD025",
+                severity="INFO",
+                title_en=f"`socks5://` resolves DNS locally instead of through the proxy ({keys})",
+                title_zh=f"检测到使用 `socks5://`（本地解析 DNS）而非 `socks5h://`（代理端解析 DNS）（{keys}）",
+                detail_en=(
+                    "`socks5://` sends DNS lookups to your local ISP/resolver before tunneling traffic, "
+                    "causing DNS poisoning/NXDOMAIN failures for restricted or internal corporate domains even when the proxy works."
+                ),
+                detail_zh=(
+                    "`socks5://` 会先在本地做 DNS 解析再走代理，遇到污染域名或内网域名时即便代理畅通仍会报超时或连接重置。"
+                ),
+                suggestion_en="Switch `socks5://` to `socks5h://` (or use `http://` on a Clash/Mihomo mixed-port) so hostnames resolve on the proxy side.",
+                suggestion_zh="将 `socks5://` 改为 `socks5h://`（或改用 Clash/Mihomo mixed-port 的 `http://` 协议），让代理端完成 DNS 解析。",
+                category="scheme",
+            )
+        )
+
+    # PD026: Active SOCKS proxy in env while `httpx` is installed without `socksio` (crashes openai/anthropic/httpx SDKs)
+    env_socks = [e for e in snapshot.entries if e.tool == "env" and e.scheme.startswith("socks")]
+    if env_socks and snapshot.httpx_installed and not snapshot.socksio_installed:
+        keys = ", ".join(sorted({e.key for e in env_socks}))
+        findings.append(
+            Finding(
+                code="PD026",
+                severity="ERROR",
+                title_en=f"SOCKS proxy active ({keys}) with `httpx` installed but `socksio` missing",
+                title_zh=f"环境变量启用了 SOCKS 代理（{keys}），当前 Python 装有 `httpx` 却缺少 `socksio`",
+                detail_en=(
+                    "Modern Python AI/HTTP SDKs (`httpx`, `openai`, `anthropic`, `huggingface_hub`) raise "
+                    "`ImportError: Using SOCKS proxy, but the 'socksio' package is not installed` when `ALL_PROXY=socks5://...` is exported."
+                ),
+                detail_zh=(
+                    "`httpx`、`openai`、`anthropic` 等现代 Python SDK 遇到 `ALL_PROXY=socks5://...` 且缺少 `socksio` 时会直接抛出 `ImportError` 崩溃。"
+                ),
+                suggestion_en="Install `socksio` (`uv pip install 'httpx[socks]'` or `pip install socksio`), or unset `ALL_PROXY` and use `http://` mixed-port.",
+                suggestion_zh="执行 `uv pip install 'httpx[socks]'`（或 `pip install socksio`），或取消 `ALL_PROXY` 改用 `http://` 混合端口。",
+                category="scheme",
+            )
+        )
+
     if not findings:
         findings.append(
             Finding(
