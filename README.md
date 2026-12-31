@@ -5,7 +5,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](pyproject.toml)
 
-**Zero-dependency developer proxy & localhost conflict doctor (`Linux`, `macOS`, `WSL2`) — audits 17 config stores in 30 ms (24 rules), explains URL routing offline, fingerprints live loopback HTTP/SOCKS5 ports, strictly redacts passwords, and cleans stale user configs with SHA-256 rollback.**
+**Zero-dependency developer proxy & localhost conflict doctor (`Linux`, `macOS`, `WSL2`) — audits 17 config stores in 30 ms (26 rules), explains URL routing offline, fingerprints live loopback HTTP/SOCKS5 ports, strictly redacts passwords, and cleans stale user configs with SHA-256 rollback.**
 
 [简体中文文档 (README_ZH.md)](README_ZH.md) · [Linux Day-1 Suite: `imedoc`](https://github.com/haonan-ai/imedoc) · [`crispdesk`](https://github.com/haonan-ai/crispdesk) · [`dualbootdoc`](https://github.com/haonan-ai/dualbootdoc)
 
